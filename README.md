@@ -1,4 +1,4 @@
-# DengYingMusic
+# 弦栖 · Xianqi
 
 独立音乐 App，沿用 DengYing 三端架构，目标支持 Android、iOS 与鸿蒙。
 
