@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.5)
+project(entry)
+if(DEFINED PACKAGE_FIND_FILE)
+    include(${PACKAGE_FIND_FILE})
+endif()
+add_library(xianqiui SHARED IMPORTED)
+set_target_properties(xianqiui PROPERTIES IMPORTED_LOCATION
+    "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/libxianqiui.so")
+add_library(entry SHARED entry.cpp)
+target_link_libraries(entry PRIVATE libace_napi.z.so xianqiui librawfile.z.so libicu.so libc++_shared.so)
