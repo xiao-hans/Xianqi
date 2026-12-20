@@ -6,6 +6,7 @@ import com.xianqi.music.library.Track
 import com.xianqi.music.player.*
 
 data class LibraryState(
+    val online: OnlineState = OnlineState(),
     val library: Library = Library(),
     val query: String = "",
     val results: List<Track> = emptyList(),
@@ -21,7 +22,11 @@ data class LibraryState(
     val missingTrackIds: Set<Long> = emptySet(),
     val appVersion: String = "0.4.0",
     val notice: String? = null,
+    val ready: Boolean = false,
 )
+
+fun useLightSystemBarIcons(isDarkTheme: Boolean, nowPlayingVisible: Boolean): Boolean =
+    !isDarkTheme && !nowPlayingVisible
 
 interface LibraryActions {
     fun importAudio()
@@ -127,9 +132,10 @@ internal fun sleepTimerBadge(state: SleepTimerState): String = when (state.optio
 
 internal fun localDiagnosticsText(state: LibraryState): String = buildString {
     appendLine("版本：${state.appVersion}")
-    appendLine("模式：本地曲库（在线目录已关闭）")
-    appendLine("曲目：${state.library.tracks.size} 首 · 总时长 ${formatTotalDuration(state.library.totalDurationMs)}")
-    appendLine("收藏：${state.library.favorites.size} 首 · 歌单：${state.library.playlists.size} 个")
+    appendLine("在线源：网易云 / Audius（内置直连）")
+    appendLine("在线收藏：${state.online.shelf.likedSongs.size} 首 · 在线歌单：${state.online.shelf.customPlaylistNames.size} 个")
+    appendLine("本地曲库：${state.library.tracks.size} 首 · 总时长 ${formatTotalDuration(state.library.totalDurationMs)}")
+    appendLine("本地收藏：${state.library.favorites.size} 首 · 本地歌单：${state.library.playlists.size} 个")
     appendLine("听歌：累计 ${state.library.totalPlays} 次")
     appendLine("队列：${state.entries.size} 项（当前索引 ${if (state.entries.isEmpty()) "-" else state.index}）")
     appendLine("播放状态：${state.stage.name} · 倍速 ${formatSpeed(state.settings.playbackSpeed)}")

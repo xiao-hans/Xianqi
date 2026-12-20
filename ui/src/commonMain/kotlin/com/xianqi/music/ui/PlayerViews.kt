@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -20,10 +21,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,7 +56,9 @@ import com.xianqi.music.ui.glass.LocalGlassInSampledContent
 import com.xianqi.music.ui.glass.Palette
 import com.xianqi.music.ui.glass.tactileClickable
 
-private enum class NowPlayingView(val label: String) {
+private enum class NowPlayingView(
+    val label: String,
+) {
     Vinyl("黑胶"),
     Lyrics("歌词"),
     Details("详情"),
@@ -66,8 +76,8 @@ internal fun WidePlayerDock(
     modifier: Modifier = Modifier,
 ) {
     val song = state.entries.getOrNull(state.index) ?: return
-    val currentTrack = state.currentTrackId?.let { state.library.track(it) }
-    val isFav = currentTrack != null && currentTrack.id in state.library.favoriteIds
+    val currentTrack = state.online.track ?: state.currentTrackId?.let { state.library.track(it) }
+    val isFav = state.online.current?.let(state.online.shelf::contains) ?: (currentTrack != null && currentTrack.id in state.library.favoriteIds)
     var scrubbing by remember(song.id) { mutableStateOf(false) }
     var scrubFraction by remember(song.id) { mutableFloatStateOf(0f) }
     val safeDuration = state.durationMs.coerceAtLeast(1L)
@@ -80,9 +90,10 @@ internal fun WidePlayerDock(
         variant = GlassVariant.Regular,
         elevation = 18.dp,
         liquid = true,
-        modifier = modifier
-            .fillMaxWidth()
-            .height(84.dp),
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .height(84.dp),
     ) {
         Row(
             Modifier.fillMaxSize().padding(horizontal = 14.dp),
@@ -102,7 +113,7 @@ internal fun WidePlayerDock(
                 TrackArtwork(
                     trackId = currentTrack?.id ?: 0L,
                     title = currentTrack?.let(::displayTitle) ?: song.title,
-                    bitmap = currentTrack?.let { coverBitmap(it.id) },
+                    bitmap = state.online.cover ?: currentTrack?.takeIf { it.id >= 0 }?.let { coverBitmap(it.id) },
                     modifier = Modifier.size(48.dp),
                     cornerRadius = 12.dp,
                 )
@@ -116,21 +127,21 @@ internal fun WidePlayerDock(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        currentTrack?.artist?.ifBlank { currentTrack.filename } ?: "本地音频",
+                        currentTrack?.artist?.ifBlank { currentTrack.filename } ?: state.online.playingSource ?: "本地音频",
                         style = MaterialTheme.typography.bodySmall,
                         color = Palette.TextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (currentTrack != null) {
+                if (currentTrack != null && state.online.current?.source?.builtIn != false) {
                     GlassCircleButton(
                         icon = if (isFav) XIcon.HeartFilled else XIcon.HeartOutline,
                         contentDescription = if (isFav) "取消收藏" else "收藏",
                         tint = if (isFav) XianqiHeartRed else Palette.TextSecondary,
                         size = 36.dp,
                         iconSize = 18.dp,
-                        onClick = { actions.edit(ToggleFavorite(currentTrack.id)) },
+                        onClick = { toggleLike(state, actions, currentTrack, isFav) },
                     )
                 }
             }
@@ -234,7 +245,14 @@ internal fun WidePlayerDock(
                 GlassCircleButton(
                     icon = XIcon.Equalizer,
                     contentDescription = "音效与倍速",
-                    tint = if (state.settings.playbackSpeed != 1.0f || state.settings.eqPreset.name != "Flat") Palette.Brand else Palette.TextSecondary,
+                    tint =
+                        if (state.settings.playbackSpeed != 1.0f ||
+                            state.settings.eqPreset.name != "Flat"
+                        ) {
+                            Palette.Brand
+                        } else {
+                            Palette.TextSecondary
+                        },
                     size = 36.dp,
                     iconSize = 18.dp,
                     onClick = onOpenEffects,
@@ -278,21 +296,26 @@ internal fun CompactMiniPlayer(
     modifier: Modifier = Modifier,
 ) {
     val song = state.entries.getOrNull(state.index) ?: return
-    val currentTrack = state.currentTrackId?.let { state.library.track(it) }
-    val progress = if (state.durationMs > 0) {
-        (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
+    val currentTrack = state.online.track ?: state.currentTrackId?.let { state.library.track(it) }
+    val progress =
+        if (state.durationMs > 0) {
+            (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
 
     GlassSurface(
         shape = CapsuleShape,
         variant = GlassVariant.Regular,
         elevation = 16.dp,
         liquid = true,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .height(58.dp)
-            .tactileClickable(pressedScale = 0.98f, haptic = true, onClick = onExpand),
+        modifier =
+            modifier
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .height(58.dp)
+                .tactileClickable(pressedScale = 0.98f, haptic = true, onClick = onExpand),
     ) {
         Box(Modifier.fillMaxSize()) {
             Box(
@@ -312,7 +335,7 @@ internal fun CompactMiniPlayer(
                 TrackArtwork(
                     trackId = currentTrack?.id ?: 0L,
                     title = currentTrack?.let(::displayTitle) ?: song.title,
-                    bitmap = currentTrack?.let { coverBitmap(it.id) },
+                    bitmap = state.online.cover ?: currentTrack?.takeIf { it.id >= 0 }?.let { coverBitmap(it.id) },
                     modifier = Modifier.size(42.dp),
                     cornerRadius = 21.dp,
                 )
@@ -326,7 +349,7 @@ internal fun CompactMiniPlayer(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        "${currentTrack?.artist?.ifBlank { "本地音频" } ?: "本地音频"} · ${timestamp(state.positionMs)}",
+                        "${currentTrack?.artist?.ifBlank { "本地音频" } ?: state.online.playingSource ?: "本地音频"} · ${timestamp(state.positionMs)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = Palette.TextSecondary,
                         maxLines = 1,
@@ -371,12 +394,12 @@ internal fun NowPlayingScreen(
     onOpenQueue: () -> Unit,
 ) {
     val song = state.entries.getOrNull(state.index)
-    val currentTrack = state.currentTrackId?.let { state.library.track(it) }
-    val isFav = currentTrack != null && currentTrack.id in state.library.favoriteIds
+    val currentTrack = state.online.track ?: state.currentTrackId?.let { state.library.track(it) }
+    val isFav = state.online.current?.let(state.online.shelf::contains) ?: (currentTrack != null && currentTrack.id in state.library.favoriteIds)
     val style = coverStyleFor(currentTrack?.id ?: 0L, currentTrack?.let(::displayTitle) ?: song?.title.orEmpty())
-    val ambientTop by animateColorAsState(style.primary, tween(500), label = "ambTop")
-    val ambientMid by animateColorAsState(style.secondary, tween(500), label = "ambMid")
-    val ambientBottom = Color(0xFF090A0E)
+    val ambientTop by animateColorAsState(lerp(style.primary, Color(0xFF0B0E14), 0.56f), tween(500), label = "ambTop")
+    val ambientMid by animateColorAsState(lerp(style.secondary, Color(0xFF090B10), 0.74f), tween(500), label = "ambMid")
+    val ambientBottom = Color(0xFF07090D)
     var viewMode by remember { mutableStateOf(NowPlayingView.Vinyl) }
     var scrubbing by remember(song?.id) { mutableStateOf(false) }
     var scrubFraction by remember(song?.id) { mutableFloatStateOf(0f) }
@@ -385,21 +408,28 @@ internal fun NowPlayingScreen(
     val displayPosMs = (fraction * safeDuration).toLong()
     val isPlaying = state.playRequested && state.stage == Stage.Playing
 
-    val stageBackdrop = rememberCanvasBackdrop {
-        drawRect(ambientBottom)
-        drawRect(
-            Brush.verticalGradient(
-                colors = listOf(ambientTop, ambientMid.copy(alpha = 0.80f), ambientBottom),
-            ),
-        )
-        drawRect(
-            Brush.radialGradient(
-                colors = listOf(style.glow.copy(alpha = 0.22f), Color.Transparent),
-                center = Offset(size.width * 0.25f, size.height * 0.22f),
-                radius = size.maxDimension * 0.65f,
-            ),
-        )
-    }
+    var showCover by remember { mutableStateOf(true) }
+    val glow by animateColorAsState(
+        style.glow.copy(alpha = if (isPlaying) 0.16f else 0.08f),
+        tween(800),
+        label = "coverGlow",
+    )
+    val stageBackdrop =
+        rememberCanvasBackdrop {
+            drawRect(ambientBottom)
+            drawRect(
+                Brush.verticalGradient(
+                    colors = listOf(ambientTop, ambientMid.copy(alpha = 0.80f), ambientBottom),
+                ),
+            )
+            drawRect(
+                Brush.radialGradient(
+                    colors = listOf(glow, Color.Transparent),
+                    center = Offset(size.width * 0.25f, size.height * 0.22f),
+                    radius = size.maxDimension * 0.65f,
+                ),
+            )
+        }
 
     CompositionLocalProvider(
         LocalBackdrop provides stageBackdrop,
@@ -413,7 +443,7 @@ internal fun NowPlayingScreen(
                     Brush.verticalGradient(
                         colors = listOf(ambientTop, ambientMid.copy(alpha = 0.82f), ambientBottom),
                     ),
-                )
+                ).background(Brush.radialGradient(listOf(glow, Color.Transparent)))
                 // Click-shield: never let taps pass through to underlying screens.
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -422,20 +452,22 @@ internal fun NowPlayingScreen(
                 ),
         ) {
             val isWide = maxWidth >= 700.dp
-            val fg = Color(0xFFF4F8F6)
-            val fgMuted = Color(0xFFB8CCC5)
-            val accent = style.glow
+            val fg = Color(0xFFF6F8FA)
+            val fgMuted = Color(0xFFA9B4BE)
+            val accent = Color(0xFFF6F8FA)
 
             Column(
                 Modifier
                     .fillMaxSize()
                     .safeDrawingPadding()
-                    .padding(horizontal = 22.dp, vertical = 12.dp),
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
             ) {
-                // Top bar
-                Row(
-                    Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                // Strictly symmetric top bar: 40dp left | centered 3-way pill | 40dp right
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .padding(bottom = 4.dp),
                 ) {
                     GlassCircleButton(
                         icon = XIcon.ChevronDown,
@@ -443,22 +475,16 @@ internal fun NowPlayingScreen(
                         onClick = onCollapse,
                         dark = true,
                         tint = fg,
-                        size = 42.dp,
-                        iconSize = 22.dp,
+                        size = 40.dp,
+                        iconSize = 20.dp,
+                        modifier = Modifier.align(Alignment.CenterStart),
                     )
-                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("正在播放", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = fg)
-                        Text(
-                            if (state.entries.isEmpty()) "队列为空" else "第 ${state.index + 1} / ${state.entries.size} 首",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = fgMuted,
-                        )
-                    }
                     GlassSurface(
                         shape = CapsuleShape,
                         variant = GlassVariant.Clear,
                         elevation = 8.dp,
                         liquid = true,
+                        modifier = Modifier.align(Alignment.Center),
                     ) {
                         Row(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             NowPlayingView.entries.forEach { mode ->
@@ -466,12 +492,13 @@ internal fun NowPlayingScreen(
                                 Box(
                                     Modifier
                                         .clip(CapsuleShape)
-                                        .background(if (selected) Color.White.copy(alpha = 0.28f) else Color.Transparent)
-                                        .tactileClickable(pressedScale = 0.94f, haptic = true) { viewMode = mode }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        .background(if (selected) Color.White.copy(alpha = 0.24f) else Color.Transparent)
+                                        .tactileClickable(pressedScale = 0.94f, haptic = true) {
+                                            viewMode = mode
+                                        }.padding(horizontal = 14.dp, vertical = 6.dp),
                                 ) {
                                     Text(
-                                        mode.label,
+                                        if (!isWide && mode == NowPlayingView.Vinyl && showCover) "封面" else mode.label,
                                         color = if (selected) fg else fgMuted,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
@@ -479,6 +506,29 @@ internal fun NowPlayingScreen(
                                 }
                             }
                         }
+                    }
+                    if (state.online.current != null && actions is OnlineActions) {
+                        GlassCircleButton(
+                            icon = XIcon.SwitchSource,
+                            contentDescription = "换源",
+                            onClick = actions::alternatives,
+                            dark = true,
+                            tint = fg,
+                            size = 40.dp,
+                            iconSize = 18.dp,
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                        )
+                    } else {
+                        GlassCircleButton(
+                            icon = XIcon.QueueList,
+                            contentDescription = "播放队列",
+                            onClick = onOpenQueue,
+                            dark = true,
+                            tint = fg,
+                            size = 40.dp,
+                            iconSize = 18.dp,
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                        )
                     }
                 }
 
@@ -490,28 +540,36 @@ internal fun NowPlayingScreen(
                     ) {
                         Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
                             when (viewMode) {
-                                NowPlayingView.Vinyl -> RotatingVinylDisc(
-                                    trackId = currentTrack?.id ?: 0L,
-                                    title = currentTrack?.let(::displayTitle) ?: song?.title.orEmpty(),
-                                    bitmap = currentTrack?.let { coverBitmap(it.id) },
-                                    isPlaying = isPlaying,
-                                    modifier = Modifier.size(320.dp),
-                                )
-                                NowPlayingView.Lyrics -> LyricsStage(
-                                    track = currentTrack,
-                                    positionMs = state.positionMs,
-                                    fg = fg,
-                                    fgMuted = fgMuted,
-                                    accent = accent,
-                                    actions = actions,
-                                )
-                                NowPlayingView.Details -> TrackDetailsCard(
-                                    track = currentTrack,
-                                    library = state.library,
-                                    state = state,
-                                    fg = fg,
-                                    fgMuted = fgMuted,
-                                )
+                                NowPlayingView.Vinyl -> {
+                                    RotatingVinylDisc(
+                                        trackId = currentTrack?.id ?: 0L,
+                                        title = currentTrack?.let(::displayTitle) ?: song?.title.orEmpty(),
+                                        bitmap = state.online.cover ?: currentTrack?.takeIf { it.id >= 0 }?.let { coverBitmap(it.id) },
+                                        isPlaying = isPlaying,
+                                        modifier = Modifier.size(320.dp),
+                                    )
+                                }
+
+                                NowPlayingView.Lyrics -> {
+                                    LyricsStage(
+                                        track = currentTrack,
+                                        positionMs = state.positionMs,
+                                        fg = fg,
+                                        fgMuted = fgMuted,
+                                        accent = accent,
+                                        actions = actions,
+                                    )
+                                }
+
+                                NowPlayingView.Details -> {
+                                    TrackDetailsCard(
+                                        track = currentTrack,
+                                        library = state.library,
+                                        state = state,
+                                        fg = fg,
+                                        fgMuted = fgMuted,
+                                    )
+                                }
                             }
                         }
                         Column(
@@ -543,39 +601,111 @@ internal fun NowPlayingScreen(
                         }
                     }
                 } else {
+                    val activeTitle = currentTrack?.let(::displayTitle) ?: song?.title ?: "当前没有播放曲目"
+                    val activeBitmap = state.online.cover ?: currentTrack?.takeIf { it.id >= 0 }?.let { coverBitmap(it.id) }
                     Column(
                         Modifier.weight(1f).fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
+                        if (viewMode == NowPlayingView.Lyrics) {
+                            // Centered minimal header above immersive lyrics
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { viewMode = NowPlayingView.Vinyl }
+                                    .padding(vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    activeTitle,
+                                    color = fg,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    listOfNotNull(
+                                        currentTrack?.artist?.ifBlank { "未知艺人" } ?: state.online.playingSource,
+                                        state.online.current?.source?.label,
+                                    ).joinToString(" · ").ifBlank { "本地音频" },
+                                    color = fgMuted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
                         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                             when (viewMode) {
-                                NowPlayingView.Vinyl -> RotatingVinylDisc(
-                                    trackId = currentTrack?.id ?: 0L,
-                                    title = currentTrack?.let(::displayTitle) ?: song?.title.orEmpty(),
-                                    bitmap = currentTrack?.let { coverBitmap(it.id) },
-                                    isPlaying = isPlaying,
-                                    modifier = Modifier.size(260.dp),
-                                )
-                                NowPlayingView.Lyrics -> LyricsStage(
-                                    track = currentTrack,
-                                    positionMs = state.positionMs,
-                                    fg = fg,
-                                    fgMuted = fgMuted,
-                                    accent = accent,
-                                    actions = actions,
-                                )
-                                NowPlayingView.Details -> TrackDetailsCard(
-                                    track = currentTrack,
-                                    library = state.library,
-                                    state = state,
-                                    fg = fg,
-                                    fgMuted = fgMuted,
-                                )
+                                NowPlayingView.Vinyl -> {
+                                    val artwork =
+                                        Modifier
+                                            .fillMaxWidth(0.84f)
+                                            .sizeIn(maxWidth = 304.dp, maxHeight = 304.dp)
+                                            .aspectRatio(1f)
+                                            .clickable(
+                                                onClickLabel = if (showCover) "切换到黑胶" else "查看专辑封面",
+                                            ) { showCover = !showCover }
+                                            .trackSwipe(state, actions)
+                                    if (showCover) {
+                                        TrackArtwork(
+                                            trackId = currentTrack?.id ?: 0L,
+                                            title = activeTitle,
+                                            bitmap = activeBitmap,
+                                            modifier = artwork.shadow(24.dp, RoundedCornerShape(22.dp)),
+                                            cornerRadius = 22.dp,
+                                        )
+                                    } else {
+                                        RotatingVinylDisc(
+                                            trackId = currentTrack?.id ?: 0L,
+                                            title = activeTitle,
+                                            bitmap = activeBitmap,
+                                            isPlaying = isPlaying,
+                                            modifier = artwork,
+                                        )
+                                    }
+                                }
+
+                                NowPlayingView.Lyrics -> {
+                                    LyricsStage(
+                                        track = currentTrack,
+                                        positionMs = state.positionMs,
+                                        fg = fg,
+                                        fgMuted = fgMuted,
+                                        accent = accent,
+                                        actions = actions,
+                                    )
+                                }
+
+                                NowPlayingView.Details -> {
+                                    Box(
+                                        Modifier.fillMaxWidth().trackSwipe(state, actions),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        TrackDetailsCard(
+                                            track = currentTrack,
+                                            library = state.library,
+                                            state = state,
+                                            fg = fg,
+                                            fgMuted = fgMuted,
+                                        )
+                                    }
+                                }
                             }
                         }
                         Spacer(Modifier.height(10.dp))
                         NowPlayingControlsBlock(
-                            songTitle = currentTrack?.let(::displayTitle) ?: song?.title ?: "当前没有播放曲目",
+                            showHeaderBlock = viewMode != NowPlayingView.Lyrics,
+                            lyricsVisible = viewMode == NowPlayingView.Lyrics,
+                            onToggleLyrics = {
+                                viewMode = if (viewMode == NowPlayingView.Lyrics) NowPlayingView.Vinyl else NowPlayingView.Lyrics
+                            },
+                            songTitle = activeTitle,
                             currentTrack = currentTrack,
                             isFav = isFav,
                             state = state,
@@ -603,8 +733,40 @@ internal fun NowPlayingScreen(
     }
 }
 
+private fun Modifier.trackSwipe(
+    state: LibraryState,
+    actions: LibraryActions,
+): Modifier =
+    pointerInput(state.entries.getOrNull(state.index)?.id, state.index, state.entries.size, actions) {
+        if (state.entries.size < 2) return@pointerInput
+        val threshold = 48.dp.toPx()
+        var distance = 0f
+        detectVerticalDragGestures(
+            onDragStart = { distance = 0f },
+            onVerticalDrag = { _, dy -> distance += dy },
+            onDragEnd = {
+                val target =
+                    when {
+                        distance < -threshold -> state.index + 1
+                        distance > threshold -> state.index - 1
+                        else -> return@detectVerticalDragGestures
+                    }
+                if (target in state.entries.indices) actions.selectQueue(target)
+            },
+        )
+    }
+
+private fun toggleLike(state: LibraryState, actions: LibraryActions, track: Track, liked: Boolean) {
+    val song = state.online.current
+    if (song == null) actions.edit(ToggleFavorite(track.id))
+    else (actions as? OnlineActions)?.saveSong(song, LIKED, liked)
+}
+
 @Composable
 private fun NowPlayingControlsBlock(
+    showHeaderBlock: Boolean = true,
+    lyricsVisible: Boolean = false,
+    onToggleLyrics: (() -> Unit)? = null,
     songTitle: String,
     currentTrack: Track?,
     isFav: Boolean,
@@ -623,67 +785,131 @@ private fun NowPlayingControlsBlock(
     onOpenEffects: () -> Unit,
     onOpenQueue: () -> Unit,
 ) {
-    Text(
-        songTitle,
-        color = fg,
-        fontSize = 26.sp,
-        fontWeight = FontWeight.Bold,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-    )
-    Spacer(Modifier.height(4.dp))
-    Text(
-        currentTrack?.let {
-            listOf(it.artist.ifBlank { "未知艺人" }, it.album.ifBlank { it.filename }).joinToString(" · ")
-        } ?: "请先从曲库选择音频",
-        color = fgMuted,
-        style = MaterialTheme.typography.bodyMedium,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
+    if (showHeaderBlock) {
+        Column(
+            Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                songTitle,
+                color = fg,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            )
+            Text(
+                listOfNotNull(
+                    currentTrack?.artist?.ifBlank { "未知艺人" } ?: state.online.playingSource,
+                    state.online.current?.source?.label ?: currentTrack?.album?.takeIf { it.isNotBlank() },
+                ).joinToString(" · ").ifBlank { "请先从曲库选择音频" },
+                color = fgMuted,
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            )
+        }
+    }
     when (state.stage) {
-        Stage.Failed -> Text("无法播放，请检查文件和访问权限。", color = Color(0xFFFF9AA2), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
-        Stage.Buffering -> Text("正在加载音频…", color = accent, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
-        else -> Unit
+        Stage.Failed -> {
+            Text(
+                if (state.online.current == null) "无法播放，请检查文件和访问权限。" else "当前来源不可用，请尝试其他版本",
+                color = Color(0xFFFF9AA2),
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            )
+        }
+
+        Stage.Buffering -> {
+            Text(
+                "正在加载音频…",
+                color = fgMuted,
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            )
+        }
+
+        else -> {
+            Unit
+        }
     }
 
-    Spacer(Modifier.height(16.dp))
+    if (showHeaderBlock && onToggleLyrics != null && currentTrack != null) {
+        val lyrics = remember(currentTrack.lyrics) { LrcParser.parse(currentTrack.lyrics) }
+        val line =
+            if (lyrics.isSynced) {
+                lyrics.lines.getOrNull(LrcParser.activeIndex(lyrics, displayPosMs, currentTrack.lyricsOffsetMs))
+            } else {
+                null
+            }
+        Text(
+            when {
+                line != null -> line.text
+                lyrics.lines.isEmpty() && state.online.current != null -> "暂无在线歌词"
+                lyrics.lines.isEmpty() -> "歌词未关联 · 点击导入"
+                else -> "点击查看歌词"
+            },
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        if (!lyricsVisible && lyrics.lines.isEmpty() && state.online.current == null) {
+                            actions.importLyrics(currentTrack.id)
+                        } else {
+                            onToggleLyrics()
+                        }
+                    }.padding(top = 10.dp, bottom = 6.dp),
+            color = Color.White.copy(alpha = 0.76f),
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+    // Symmetric 5-column one-handed utility bar
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (currentTrack != null) {
-            DarkGlassPill(onClick = { actions.edit(ToggleFavorite(currentTrack.id)) }) {
-                XianqiIcon(if (isFav) XIcon.HeartFilled else XIcon.HeartOutline, color = if (isFav) XianqiHeartRed else fg, size = 16.dp)
-                Text(if (isFav) "已收藏" else "收藏", color = fg, style = MaterialTheme.typography.labelMedium)
+        if (currentTrack != null && state.online.current?.source?.builtIn != false) {
+            PlayerShortcut(
+                if (isFav) XIcon.HeartFilled else XIcon.HeartOutline,
+                if (isFav) "已收藏" else "收藏",
+                if (isFav) Color(0xFFFF8AA0) else fg.copy(alpha = 0.90f),
+                Modifier.weight(1f),
+            ) { toggleLike(state, actions, currentTrack, isFav) }
+            PlayerShortcut(XIcon.AddToPlaylist, "歌单", fg.copy(alpha = 0.90f), Modifier.weight(1f)) {
+                val song = state.online.current
+                if (song != null && actions is OnlineActions) actions.choosePlaylist(song)
+                else onOpenAddToPlaylist(currentTrack)
             }
-            DarkGlassPill(onClick = { onOpenAddToPlaylist(currentTrack) }) {
-                XianqiIcon(XIcon.AddToPlaylist, color = fg, size = 16.dp)
-                Text("歌单", color = fg, style = MaterialTheme.typography.labelMedium)
-            }
         }
-        DarkGlassPill(onClick = onOpenEffects) {
-            XianqiIcon(XIcon.Equalizer, color = accent, size = 16.dp)
-            Text("${state.settings.eqPreset.label} · ${formatSpeed(state.settings.playbackSpeed)}", color = fg, style = MaterialTheme.typography.labelMedium)
-        }
-        DarkGlassPill(onClick = onOpenSleepTimer) {
-            XianqiIcon(XIcon.Timer, color = if (state.sleepTimer.option != SleepTimerOption.Off) accent else fg, size = 16.dp)
-            Text(sleepTimerBadge(state.sleepTimer), color = fg, style = MaterialTheme.typography.labelMedium)
-        }
-        DarkGlassPill(onClick = onOpenQueue) {
-            XianqiIcon(XIcon.QueueList, color = fg, size = 16.dp)
-            Text("队列 ${state.entries.size}", color = fg, style = MaterialTheme.typography.labelMedium)
-        }
+        PlayerShortcut(XIcon.Equalizer, "音效", fg.copy(alpha = 0.90f), Modifier.weight(1f), onOpenEffects)
+        val timerActive = state.sleepTimer.option != SleepTimerOption.Off
+        PlayerShortcut(
+            XIcon.Timer,
+            if (timerActive) sleepTimerBadge(state.sleepTimer) else "定时",
+            if (timerActive) fg else fg.copy(alpha = 0.90f),
+            Modifier.weight(1f),
+            onOpenSleepTimer,
+        )
+        PlayerShortcut(XIcon.QueueList, "队列", fg.copy(alpha = 0.90f), Modifier.weight(1f), onOpenQueue)
     }
 
-    Spacer(Modifier.height(18.dp))
     LiquidProgressSlider(
         fraction = fraction,
         enabled = state.durationMs > 0,
         isPlaying = isPlaying,
-        accentColor = accent,
-        inactiveColor = Color.White.copy(alpha = 0.24f),
+        accentColor = Color.White.copy(alpha = 0.92f),
+        inactiveColor = Color.White.copy(alpha = 0.20f),
         height = 28.dp,
         onScrubbing = onScrubbing,
         onSeekCommit = onSeekCommit,
@@ -693,7 +919,7 @@ private fun NowPlayingControlsBlock(
         Text(timestamp(state.durationMs), color = fgMuted, style = MaterialTheme.typography.labelSmall)
     }
 
-    Spacer(Modifier.height(16.dp))
+    Spacer(Modifier.height(14.dp))
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -702,10 +928,10 @@ private fun NowPlayingControlsBlock(
         GlassCircleButton(
             icon = repeatIcon(state.settings.repeatMode),
             contentDescription = "循环模式：${repeatModeLabel(state.settings.repeatMode)}",
-            tint = if (state.settings.repeatMode == RepeatMode.Off) fgMuted else accent,
+            tint = if (state.settings.repeatMode == RepeatMode.Off) fgMuted else fg,
             dark = true,
-            size = 44.dp,
-            iconSize = 21.dp,
+            size = 42.dp,
+            iconSize = 20.dp,
             onClick = actions::cycleRepeatMode,
         )
         GlassCircleButton(
@@ -715,20 +941,20 @@ private fun NowPlayingControlsBlock(
             dark = true,
             enabled = state.index > 0,
             size = 48.dp,
-            iconSize = 24.dp,
+            iconSize = 23.dp,
             onClick = { actions.selectQueue(state.index - 1) },
         )
         LiquidGlassButton(
             onClick = actions::toggle,
             enabled = state.entries.isNotEmpty(),
             shape = CircleShape,
-            tint = accent,
+            tint = Color(0xFFF6F8FA),
             modifier = Modifier.size(66.dp),
         ) {
             XianqiIcon(
                 if (state.playRequested) XIcon.Pause else XIcon.Play,
-                color = Color(0xFF091A16),
-                size = 28.dp,
+                color = Color(0xFF0B0E14),
+                size = 27.dp,
                 contentDescription = if (state.playRequested) "暂停" else "播放",
             )
         }
@@ -739,18 +965,36 @@ private fun NowPlayingControlsBlock(
             dark = true,
             enabled = state.index < state.entries.lastIndex,
             size = 48.dp,
-            iconSize = 24.dp,
+            iconSize = 23.dp,
             onClick = { actions.selectQueue(state.index + 1) },
         )
         GlassCircleButton(
             icon = XIcon.Shuffle,
             contentDescription = if (state.settings.shuffleEnabled) "随机播放已开启" else "随机播放已关闭",
-            tint = if (state.settings.shuffleEnabled) accent else fgMuted,
+            tint = if (state.settings.shuffleEnabled) fg else fgMuted,
             dark = true,
-            size = 44.dp,
-            iconSize = 21.dp,
+            size = 42.dp,
+            iconSize = 20.dp,
             onClick = actions::toggleShuffle,
         )
+    }
+}
+
+@Composable
+private fun PlayerShortcut(
+    icon: XIcon,
+    label: String,
+    tint: Color,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier.heightIn(min = 48.dp).tactileClickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+    ) {
+        XianqiIcon(icon, color = tint, size = 21.dp)
+        Text(label, color = tint, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -769,11 +1013,13 @@ private fun LyricsStage(
     }
     val parsed = remember(track.id, track.lyrics) { LrcParser.parse(track.lyrics) }
     val activeIdx = if (parsed.isSynced) LrcParser.activeIndex(parsed, positionMs, track.lyricsOffsetMs) else -1
+    if (track.id < 0 && parsed.lines.isEmpty()) {
+        Text("暂无在线歌词", color = fgMuted)
+        return
+    }
     val listState = rememberLazyListState()
-    LaunchedEffect(activeIdx) {
-        if (activeIdx >= 0) {
-            listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
-        }
+    LaunchedEffect(track.id, parsed, activeIdx) {
+        if (parsed.lines.isNotEmpty()) listState.animateScrollToItem(activeIdx.coerceAtLeast(0))
     }
 
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -795,47 +1041,74 @@ private fun LyricsStage(
                 }
             }
         } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(vertical = 36.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            BoxWithConstraints(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                0.12f to Color.Black,
+                                0.86f to Color.Black,
+                                1f to Color.Transparent,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
             ) {
-                itemsIndexed(parsed.lines, key = { i, line -> "$i-${line.timeMs}" }) { i, line ->
-                    val isActive = i == activeIdx
-                    Text(
-                        line.text,
-                        color = if (isActive) fg else fgMuted.copy(alpha = 0.68f),
-                        fontSize = if (isActive) 21.sp else 16.sp,
-                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .tactileClickable(enabled = parsed.isSynced, pressedScale = 0.97f, haptic = true) {
-                                actions.seek((line.timeMs - parsed.offsetMs - track.lyricsOffsetMs).coerceAtLeast(0L))
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding =
+                        if (parsed.isSynced) {
+                            PaddingValues(top = maxHeight * 0.32f, bottom = maxHeight * 0.56f)
+                        } else {
+                            PaddingValues(vertical = 18.dp)
+                        },
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    itemsIndexed(parsed.lines, key = { i, line -> "$i-${line.timeMs}" }) { i, line ->
+                        val isActive = i == activeIdx
+                        Text(
+                            line.text,
+                            color = if (isActive) fg else fgMuted.copy(alpha = 0.48f),
+                            fontSize = if (isActive) 22.sp else 16.sp,
+                            lineHeight = if (isActive) 30.sp else 23.sp,
+                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                            textAlign = TextAlign.Center,
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .tactileClickable(enabled = parsed.isSynced, pressedScale = 0.97f, haptic = true) {
+                                        actions.seek((line.timeMs - parsed.offsetMs - track.lyricsOffsetMs).coerceAtLeast(0L))
+                                    }.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
-            Row(
-                Modifier.padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (parsed.isSynced) {
-                    DarkGlassPill(onClick = { actions.edit(UpdateLyricsOffset(track.id, track.lyricsOffsetMs - 500L)) }) {
-                        Text("-0.5s", color = fg, style = MaterialTheme.typography.labelSmall)
+            if (track.id >= 0) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()).padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (parsed.isSynced) {
+                        DarkGlassPill(onClick = { actions.edit(UpdateLyricsOffset(track.id, track.lyricsOffsetMs - 500L)) }) {
+                            Text("-0.5s", color = fg, style = MaterialTheme.typography.labelSmall)
+                        }
+                        Text("偏移 ${track.lyricsOffsetMs / 1000.0}s", color = fgMuted, style = MaterialTheme.typography.labelSmall)
+                        DarkGlassPill(onClick = { actions.edit(UpdateLyricsOffset(track.id, track.lyricsOffsetMs + 500L)) }) {
+                            Text("+0.5s", color = fg, style = MaterialTheme.typography.labelSmall)
+                        }
                     }
-                    Text("偏移 ${track.lyricsOffsetMs / 1000.0}s", color = fgMuted, style = MaterialTheme.typography.labelSmall)
-                    DarkGlassPill(onClick = { actions.edit(UpdateLyricsOffset(track.id, track.lyricsOffsetMs + 500L)) }) {
-                        Text("+0.5s", color = fg, style = MaterialTheme.typography.labelSmall)
+                    DarkGlassPill(onClick = { actions.importLyrics(track.id) }) {
+                        Text("更换歌词", color = accent, style = MaterialTheme.typography.labelSmall)
                     }
-                }
-                DarkGlassPill(onClick = { actions.importLyrics(track.id) }) {
-                    Text("更换歌词", color = accent, style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
@@ -867,17 +1140,22 @@ private fun TrackDetailsCard(
             DetailRow("标题", displayTitle(track), fg, fgMuted)
             DetailRow("艺人", track.artist.ifBlank { "未知艺人" }, fg, fgMuted)
             DetailRow("专辑", track.album.ifBlank { "未填写" }, fg, fgMuted)
-            DetailRow("文件", track.filename, fg, fgMuted)
-            DetailRow("时长", timestamp(track.durationMs), fg, fgMuted)
-            DetailRow("已播", "${track.playCount} 次", fg, fgMuted)
+            DetailRow(if (track.id < 0) "音源" else "文件", track.filename, fg, fgMuted)
+            DetailRow("时长", timestamp(state.durationMs), fg, fgMuted)
+            if (track.id >= 0) DetailRow("已播", "${track.playCount} 次", fg, fgMuted)
             DetailRow("音效", "${state.settings.eqPreset.label} · ${formatSpeed(state.settings.playbackSpeed)}", fg, fgMuted)
-            DetailRow("歌单", if (containedIn.isEmpty()) "未加入歌单" else containedIn.joinToString("、") { it.name }, fg, fgMuted)
+            if (track.id >= 0) DetailRow("歌单", if (containedIn.isEmpty()) "未加入歌单" else containedIn.joinToString("、") { it.name }, fg, fgMuted)
         }
     }
 }
 
 @Composable
-private fun DetailRow(label: String, value: String, fg: Color, fgMuted: Color) {
+private fun DetailRow(
+    label: String,
+    value: String,
+    fg: Color,
+    fgMuted: Color,
+) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, color = fgMuted, style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.width(12.dp))
@@ -905,8 +1183,9 @@ private fun DarkGlassPill(
     }
 }
 
-internal fun repeatIcon(mode: RepeatMode): XIcon = when (mode) {
-    RepeatMode.Off -> XIcon.RepeatOff
-    RepeatMode.All -> XIcon.RepeatAll
-    RepeatMode.One -> XIcon.RepeatOne
-}
+internal fun repeatIcon(mode: RepeatMode): XIcon =
+    when (mode) {
+        RepeatMode.Off -> XIcon.RepeatOff
+        RepeatMode.All -> XIcon.RepeatAll
+        RepeatMode.One -> XIcon.RepeatOne
+    }

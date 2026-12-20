@@ -25,11 +25,40 @@ import com.xianqi.music.player.SleepTimerOption
 import com.xianqi.music.player.ThemeMode
 import com.xianqi.music.player.TrackSort
 import com.xianqi.music.ui.LibraryActions
+import com.xianqi.music.ui.OnlineActions
+import com.xianqi.music.ui.OnlineSong
+import com.xianqi.music.ui.MusicSource
 import com.xianqi.music.ui.LibraryScreen
 import com.xianqi.music.ui.LibraryState
+import com.xianqi.music.ui.useLightSystemBarIcons
 import kotlinx.coroutines.flow.MutableSharedFlow
 
-class MainActivity : ComponentActivity(), LibraryActions {
+class MainActivity : ComponentActivity(), LibraryActions, OnlineActions {
+    private val openExternalUri: (Uri) -> Unit = { uri ->
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri))
+        } catch (_: android.content.ActivityNotFoundException) {
+            android.widget.Toast.makeText(this, "请安装浏览器或 YouTube Music", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun configure(source: MusicSource, endpoint: String?) { controls?.configure(source, endpoint) }
+    override fun loadDiscover(force: Boolean) { controls?.loadDiscover(force) }
+    override fun loadChart(chart: com.xianqi.music.ui.Chart) { controls?.loadChart(chart) }
+    override fun updateOnlineQuery(query: String) { controls?.updateOnlineQuery(query) }
+    override fun searchOnline(queryOverride: String?) { controls?.searchOnline(queryOverride) }
+    override fun clearRecentQueries() { controls?.clearRecentQueries() }
+    override fun playOnlineQueue(songs: List<OnlineSong>, startIndex: Int) { controls?.playOnlineQueue(songs, startIndex, openExternalUri) }
+    override fun shuffleOnlineQueue(songs: List<OnlineSong>) { controls?.shuffleOnlineQueue(songs, openExternalUri) }
+    override fun replaceWithAlternative(song: OnlineSong) { controls?.replaceWithAlternative(song) }
+    override suspend fun thumbnail(song: OnlineSong) = controls?.thumbnail(song)
+    override fun choosePlaylist(song: OnlineSong?) { controls?.choosePlaylist(song) }
+    override fun createOnlinePlaylist(name: String) { controls?.createOnlinePlaylist(name) }
+    override fun deleteOnlinePlaylist(name: String) { controls?.deleteOnlinePlaylist(name) }
+    override fun saveSong(song: OnlineSong, name: String, remove: Boolean) { controls?.saveSong(song, name, remove) }
+    override fun alternatives() { controls?.alternatives() }
+    override fun dismissAlternatives() { controls?.dismissAlternatives() }
+
     private var controls by mutableStateOf<PlaybackService.Controls?>(null)
     private var pending = emptyList<Uri>()
     private var pendingLyricsTrackId: Long? = null
@@ -80,16 +109,18 @@ class MainActivity : ComponentActivity(), LibraryActions {
         )
         setContent {
             val state = controls?.state?.collectAsState()?.value ?: LibraryState(notice = "正在连接播放服务…")
+            var nowPlaying by remember { mutableStateOf(false) }
             val isDark = when (state.settings.themeMode) {
                 ThemeMode.Light -> false
                 ThemeMode.Dark -> true
                 ThemeMode.System ->
                     (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
             }
+            val lightSystemBarIcons = useLightSystemBarIcons(isDark, nowPlaying)
             SideEffect {
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
-                controller.isAppearanceLightStatusBars = !isDark
-                controller.isAppearanceLightNavigationBars = !isDark
+                controller.isAppearanceLightStatusBars = lightSystemBarIcons
+                controller.isAppearanceLightNavigationBars = lightSystemBarIcons
             }
             LibraryScreen(
                 state = state,
@@ -97,6 +128,7 @@ class MainActivity : ComponentActivity(), LibraryActions {
                 backEvents = backEvents,
                 onCanPopChanged = { backCallback.isEnabled = it },
                 coverBitmap = { trackId -> loadCoverBitmap(trackId) },
+                onNowPlayingChanged = { nowPlaying = it },
             )
         }
     }

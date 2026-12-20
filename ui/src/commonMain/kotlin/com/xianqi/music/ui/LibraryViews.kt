@@ -141,6 +141,16 @@ internal fun LibraryMainTab(
                                 },
                             )
                         }
+                        GlassChip(
+                            text = "导入音频",
+                            compact = true,
+                            onClick = actions::importAudio,
+                        )
+                        GlassChip(
+                            text = "导入目录",
+                            compact = true,
+                            onClick = actions::importFolder,
+                        )
                         TrackSort.entries.forEach { sort ->
                             GlassChip(
                                 text = trackSortLabel(sort),

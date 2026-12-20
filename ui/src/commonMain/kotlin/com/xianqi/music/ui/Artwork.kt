@@ -106,12 +106,21 @@ internal fun TrackArtwork(
                     style = Stroke(width = (w * 0.04f).coerceAtLeast(1.2f)),
                 )
                 if (!showMonogram) {
-                    val stroke = (w.coerceAtMost(h) * 0.08f).coerceAtLeast(2f)
+                    val stroke = (w.coerceAtMost(h) * 0.075f).coerceAtLeast(2f)
                     listOf(
-                        Triple(0.32f, 0.42f, 0.58f),
-                        Triple(0.68f, 0.42f, 0.58f),
-                    ).forEach { (x, y1, y2) ->
-                        drawLine(style.accent.copy(alpha = 0.85f), Offset(w * x, h * y1), Offset(w * x, h * y2), stroke, StrokeCap.Round)
+                        0.22f to 0.44f,
+                        0.36f to 0.60f,
+                        0.50f to 0.34f,
+                        0.64f to 0.60f,
+                        0.78f to 0.44f,
+                    ).forEach { (x, heightFraction) ->
+                        drawLine(
+                            style.accent.copy(alpha = 0.85f),
+                            Offset(w * x, h * (0.5f - heightFraction / 2f)),
+                            Offset(w * x, h * (0.5f + heightFraction / 2f)),
+                            stroke,
+                            StrokeCap.Round,
+                        )
                     }
                 }
             }

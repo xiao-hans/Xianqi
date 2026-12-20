@@ -110,7 +110,7 @@ internal enum class XIcon {
     ChevronDown, ChevronRight, Expand, Timer,
     AddToPlaylist, PlayNext, Lyrics, Equalizer,
     Edit, Trash, ArrowUp, ArrowDown, Close,
-    Check, CheckCircle, Sun, Moon, History,
+    Check, CheckCircle, Sun, Moon, History, SwitchSource,
 }
 
 @Composable
@@ -455,6 +455,22 @@ private fun DrawScope.drawXIcon(
             drawCircle(color, radius = w * 0.32f, center = Offset(w * 0.50f, h * 0.50f), style = stroke)
             drawLine(color, Offset(w * 0.50f, h * 0.32f), Offset(w * 0.50f, h * 0.52f), sw, StrokeCap.Round)
             drawLine(color, Offset(w * 0.50f, h * 0.52f), Offset(w * 0.65f, h * 0.60f), sw, StrokeCap.Round)
+        }
+        XIcon.SwitchSource -> {
+            drawLine(color, Offset(w * 0.22f, h * 0.36f), Offset(w * 0.78f, h * 0.36f), sw, StrokeCap.Round)
+            val rightHead = Path().apply {
+                moveTo(w * 0.62f, h * 0.22f)
+                lineTo(w * 0.78f, h * 0.36f)
+                lineTo(w * 0.62f, h * 0.50f)
+            }
+            drawPath(rightHead, color, style = stroke)
+            drawLine(color, Offset(w * 0.78f, h * 0.64f), Offset(w * 0.22f, h * 0.64f), sw, StrokeCap.Round)
+            val leftHead = Path().apply {
+                moveTo(w * 0.38f, h * 0.50f)
+                lineTo(w * 0.22f, h * 0.64f)
+                lineTo(w * 0.38f, h * 0.78f)
+            }
+            drawPath(leftHead, color, style = stroke)
         }
     }
 }

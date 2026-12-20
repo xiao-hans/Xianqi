@@ -18,6 +18,9 @@ data class PlaybackToken(val entryId: String, val generation: Long)
 
 enum class Stage { Idle, Buffering, Playing, Paused, Ended, Failed }
 
+fun clampRestoredQueueIndex(itemCount: Int, index: Int): Int =
+    if (itemCount <= 0) 0 else index.coerceIn(0, itemCount - 1)
+
 /** Only the session owner advances generation. Capture the token before dispatching work. */
 data class PlaybackState(val token: PlaybackToken? = null, val stage: Stage = Stage.Idle) {
     fun select(entryId: String): PlaybackState {

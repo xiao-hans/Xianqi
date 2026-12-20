@@ -372,7 +372,7 @@ private val GlassTypography = Typography(
 private fun lightColors(p: PaletteScheme) = lightColorScheme(
     primary = p.brand,
     onPrimary = p.onBrand,
-    primaryContainer = p.accentSoft.copy(alpha = 0.14f).let { Color(0xFFE3F0EB) }.takeIf { p.brand == ThemeAccent.EMERALD.lightBrand } ?: p.searchBg,
+    primaryContainer = p.accentSoft.copy(alpha = 0.14f),
     onPrimaryContainer = p.textPrimary,
     secondary = p.brandSecondary,
     onSecondary = p.onBrand,

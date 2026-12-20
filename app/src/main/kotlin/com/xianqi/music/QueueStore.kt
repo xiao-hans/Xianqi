@@ -12,7 +12,17 @@ import com.xianqi.music.library.*
 import com.xianqi.music.library.LibraryEdit.*
 import com.xianqi.music.player.*
 
-internal data class LocalItem(val entry: QueueEntry, val uri: Uri, val trackId: Long) {
+internal sealed interface PlaybackItem {
+    val entry: QueueEntry
+    val uri: Uri
+    val trackId: Long?
+}
+
+internal data class LocalItem(
+    override val entry: QueueEntry,
+    override val uri: Uri,
+    override val trackId: Long,
+) : PlaybackItem {
     init { require(uri.scheme == "content") }
 }
 
@@ -370,8 +380,12 @@ internal class QueueStore(context: Context, name: String = "playback.db") :
         savedItems = items
         if (items.isEmpty()) return Snapshot(emptyList(), 0, 0)
         return db.rawQuery("SELECT ordinal,position_ms FROM playback_snapshot WHERE id=1", null).use {
-            check(it.moveToFirst() && it.getInt(0) in items.indices)
-            Snapshot(items, it.getInt(0), it.getLong(1))
+            if (!it.moveToFirst()) Snapshot(items, 0, 0)
+            else Snapshot(
+                items,
+                clampRestoredQueueIndex(items.size, it.getInt(0)),
+                it.getLong(1).coerceAtLeast(0L),
+            )
         }
     }
 

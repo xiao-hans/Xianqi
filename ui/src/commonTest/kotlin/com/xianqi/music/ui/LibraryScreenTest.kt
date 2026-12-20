@@ -6,6 +6,7 @@ import com.xianqi.music.library.Track
 import com.xianqi.music.player.RepeatMode
 import com.xianqi.music.player.SleepTimerOption
 import com.xianqi.music.player.SleepTimerState
+import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -61,12 +62,135 @@ class LibraryScreenTest {
     fun buildsLocalDiagnosticsSummary() {
         val state = LibraryState(
             library = Library(listOf(Track(1, "A", "", "a.mp3", 12_000, playCount = 3)), setOf(1)),
+            online = OnlineState(
+                shelf = OnlineShelf(
+                    mapOf(
+                        LIKED to listOf(OnlineSong("1", "Song", "Artist", MusicSource.Cloud)),
+                        "MyList" to emptyList(),
+                    ),
+                ),
+            ),
             missingTrackIds = setOf(1),
         )
         val summary = localDiagnosticsText(state)
         assertTrue(summary.contains("0.4.0"))
         assertTrue(summary.contains("累计 3 次"))
-        assertTrue(summary.contains("在线目录已关闭"))
+        assertTrue(summary.contains("网易云 / Audius"))
+        assertTrue(summary.contains("在线收藏：1 首 · 在线歌单：1 个"))
         assertTrue(summary.contains("异常文件：1 首"))
+    }
+
+    @Test
+    fun validatesOnlineShelfAndPlaylistNames() {
+        val s1 = OnlineSong("1", "A", "B", MusicSource.Cloud)
+        val shelf = OnlineShelf(mapOf(LIKED to listOf(s1), "夜听" to emptyList()))
+        assertTrue(shelf.contains(s1))
+        assertEquals(1, shelf.likedSongs.size)
+        assertEquals(listOf("夜听"), shelf.customPlaylistNames)
+        assertNotNull(onlinePlaylistNameError(shelf, ""))
+        assertNotNull(onlinePlaylistNameError(shelf, LIKED))
+        assertNotNull(onlinePlaylistNameError(shelf, "夜听"))
+        assertNull(onlinePlaylistNameError(shelf, "通勤"))
+    }
+
+    @Test
+    fun autoLoadsDiscoverOnlyWhenReadyAndNotFailed() {
+        assertEquals(false, shouldAutoLoadDiscover(LibraryState(ready = false)))
+        assertEquals(true, shouldAutoLoadDiscover(LibraryState(ready = true)))
+        assertEquals(
+            false,
+            shouldAutoLoadDiscover(LibraryState(ready = true, online = OnlineState(mixBusy = true))),
+        )
+        assertEquals(
+            false,
+            shouldAutoLoadDiscover(
+                LibraryState(
+                    ready = true,
+                    online = OnlineState(mixFailed = true, mixMessage = "失败"),
+                ),
+            ),
+        )
+        assertEquals(
+            false,
+            shouldAutoLoadDiscover(
+                LibraryState(
+                    ready = true,
+                    online = OnlineState(
+                        mixSongs = listOf(OnlineSong("1", "A", "B", MusicSource.Cloud)),
+                    ),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun typingOnlineQueryInvalidatesResultsAndShowsPendingState() {
+        val typed = OnlineState(
+            query = "old",
+            searchedQuery = "old",
+            searchSongs = listOf(OnlineSong("1", "A", "B", MusicSource.Cloud)),
+            searchMessage = "旧消息",
+            searchBusy = true,
+        ).withQueryDraft("zzzzqqq")
+        assertEquals(emptyList(), typed.searchSongs)
+        assertEquals("", typed.searchMessage)
+        assertEquals("", typed.searchedQuery)
+        assertEquals(false, typed.searchBusy)
+        assertEquals(true, isOnlineSearchPending(typed))
+        assertEquals(false, isOnlineSearchPending(typed.copy(searchedQuery = "zzzzqqq")))
+        assertEquals(false, isOnlineSearchPending(typed.withQueryDraft("")))
+    }
+
+    @Test
+    fun rejectedOnlineSearchClearsStaleResultsAndIsNotPending() {
+        val stale = OnlineState(
+            query = "old",
+            searchedQuery = "old",
+            searchSongs = listOf(OnlineSong("1", "A", "B", MusicSource.Cloud)),
+            searchBusy = true,
+            searchMessage = "旧消息",
+        )
+        val emptyRejected = stale.withSearchRejected("", "", "请输入歌曲或歌手")
+        assertEquals(emptyList(), emptyRejected.searchSongs)
+        assertEquals(false, emptyRejected.searchBusy)
+        assertEquals("", emptyRejected.searchedQuery)
+        assertEquals("请输入歌曲或歌手", emptyRejected.searchMessage)
+        assertEquals(false, isOnlineSearchPending(emptyRejected))
+
+        val invalidRejected = stale.withSearchRejected("q", "q", "请先填写合法地址")
+        assertEquals(emptyList(), invalidRejected.searchSongs)
+        assertEquals(false, invalidRejected.searchBusy)
+        assertEquals("q", invalidRejected.searchedQuery)
+        assertEquals("请先填写合法地址", invalidRejected.searchMessage)
+        assertEquals(false, isOnlineSearchPending(invalidRejected))
+    }
+
+    @Test
+    fun localSearchSyncsForeignQueryWithoutClobberingDraft() {
+        assertEquals("abc", syncLocalSearchInput("abc", "ab", "ab"))
+        assertEquals("", syncLocalSearchInput("abc", "ab", ""))
+        assertEquals("晚风", syncLocalSearchInput("", "", "晚风"))
+    }
+
+    @Test
+    fun lightThemeUsesDarkSystemBarIconsOnlyOnNonPlayerScreens() {
+        assertEquals(true, useLightSystemBarIcons(false, false))
+        assertEquals(false, useLightSystemBarIcons(false, true))
+        assertEquals(false, useLightSystemBarIcons(true, false))
+        assertEquals(false, useLightSystemBarIcons(true, true))
+    }
+
+    @Test
+    fun emptyDiscoverReservesBottomDockClearance() {
+        assertEquals(92.dp, bottomContentClearance(false, 0.dp))
+        assertEquals(148.dp, bottomContentClearance(false, 56.dp))
+        assertEquals(212.dp, bottomContentClearance(true, 56.dp))
+    }
+
+    @Test
+    fun likedPlaylistDisplayNameIsReserved() {
+        assertEquals("我喜欢", LIKED)
+        assertNotNull(onlinePlaylistNameError(OnlineShelf(), LIKED_DISPLAY_NAME))
+        assertNotNull(onlinePlaylistNameError(OnlineShelf(), LIKED))
     }
 }

@@ -1,6 +1,7 @@
 package com.xianqi.music.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,7 +15,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xianqi.music.player.SleepTimerOption
@@ -22,6 +25,7 @@ import com.xianqi.music.player.ThemeMode
 import com.xianqi.music.ui.glass.GlassActionButton
 import com.xianqi.music.ui.glass.GlassChip
 import com.xianqi.music.ui.glass.GlassSurface
+import com.xianqi.music.ui.glass.GlassTextField
 import com.xianqi.music.ui.glass.LiquidSegmentedControl
 import com.xianqi.music.ui.glass.Palette
 import com.xianqi.music.ui.glass.ThemeAccent
@@ -35,11 +39,16 @@ internal fun SettingsTab(
     contentPadding: PaddingValues,
     onOpenEffects: () -> Unit,
     onOpenSleepTimer: () -> Unit,
+    onOpenOnlineLiked: () -> Unit = {},
+    onOpenSearch: () -> Unit = {},
 ) {
+    val onlineActions = actions as? OnlineActions
     var showDiagnostics by remember { mutableStateOf(false) }
+    var expandCustomSources by remember { mutableStateOf(onlineActions != null && !state.online.source.builtIn) }
     val currentAccent = ThemeAccent.fromKey(state.settings.themeAccent)
     val themeModes = listOf(ThemeMode.Light, ThemeMode.Dark, ThemeMode.System)
     val themeIdx = themeModes.indexOf(state.settings.themeMode).coerceAtLeast(0)
+    val heroDeep = lerp(Palette.BrandSecondary, Color.Black, if (Palette.IsDark) 0.56f else 0.14f)
 
     Column(
         Modifier
@@ -50,34 +59,27 @@ internal fun SettingsTab(
     ) {
         Text(
             "我的",
-            style = MaterialTheme.typography.headlineSmall,
+            fontSize = 26.sp,
             fontWeight = FontWeight.Bold,
             color = Palette.TextPrimary,
         )
 
-        // Brand & Listening stats hero card
+        // Brand & unified listening stats hero card
         Box(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(24.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            if (Palette.IsDark) Color(0xFF101920) else Palette.BrandSecondary,
-                            Palette.Brand,
-                        ),
-                    ),
-                )
+                .background(Brush.linearGradient(listOf(heroDeep, Palette.Brand)))
                 .padding(20.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     XianqiEmblem(
                         Modifier.size(46.dp),
-                        backgroundColor = Color.White.copy(alpha = 0.20f),
+                        backgroundColor = Color.White.copy(alpha = 0.22f),
                         waveColor = Color.White,
                     )
                     Column {
@@ -88,17 +90,79 @@ internal fun SettingsTab(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            "v${state.appVersion} · 本地纯净模式（无账号 / 无广告）",
-                            color = Color.White.copy(alpha = 0.85f),
+                            "v${state.appVersion} · 在线直连 + 本地曲库 · 无广告",
+                            color = Color.White.copy(alpha = 0.86f),
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    StatBadge("${state.library.tracks.size}", "曲库曲目")
-                    StatBadge("${state.library.favorites.size}", "我喜欢")
-                    StatBadge("${state.library.playlists.size}", "自建歌单")
-                    StatBadge("${state.library.totalPlays}", "累计播放")
+                Row(Modifier.fillMaxWidth()) {
+                    StatBadge("${state.online.shelf.likedSongs.size}", "在线喜欢", Modifier.weight(1f))
+                    StatBadge("${state.online.shelf.customPlaylistNames.size}", "在线歌单", Modifier.weight(1f))
+                    StatBadge("${state.library.tracks.size}", "本地曲库", Modifier.weight(1f))
+                    StatBadge("${state.library.totalPlays}", "累计播放", Modifier.weight(1f))
+                }
+            }
+        }
+
+        // Quick shortcuts
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            GlassSurface(
+                shape = RoundedCornerShape(18.dp),
+                liquid = false,
+                elevation = 3.dp,
+                modifier = Modifier
+                    .weight(1f)
+                    .tactileClickable(pressedScale = 0.96f, haptic = true, onClick = onOpenOnlineLiked),
+            ) {
+                Row(
+                    Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(Color(0x26E03E52)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        XianqiIcon(XIcon.HeartFilled, color = XianqiHeartRed, size = 18.dp)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("我喜欢的音乐", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Palette.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${state.online.shelf.likedSongs.size} 首", style = MaterialTheme.typography.labelSmall, color = Palette.TextSecondary)
+                    }
+                }
+            }
+            GlassSurface(
+                shape = RoundedCornerShape(18.dp),
+                liquid = false,
+                elevation = 3.dp,
+                modifier = Modifier
+                    .weight(1f)
+                    .tactileClickable(enabled = actions != null, pressedScale = 0.96f, haptic = true) {
+                        actions?.importAudio()
+                    },
+            ) {
+                Row(
+                    Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(Palette.AccentSoft),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        XianqiIcon(XIcon.Plus, color = Palette.Brand, size = 18.dp)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("导入本地音乐", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Palette.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("多选音频文件", style = MaterialTheme.typography.labelSmall, color = Palette.TextSecondary)
+                    }
                 }
             }
         }
@@ -148,28 +212,90 @@ internal fun SettingsTab(
             )
         }
 
-        SettingsCard(title = "曲库与文件管理") {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (onlineActions != null) {
+            SettingsCard(title = "在线音源与服务器扩展") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatusPill("网易云音乐 · 内置可用", Palette.TextPrimary, Palette.SearchBg, Modifier.weight(1f))
+                    StatusPill("Audius · 内置可用", Palette.TextPrimary, Palette.SearchBg, Modifier.weight(1f))
+                }
+                Text(
+                    "无需部署服务器即可使用聚合搜索、榜单、推荐与播放。如需接入自建接口，可展开下方扩展配置。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.TextSecondary,
+                )
+                GlassChip(
+                    text = if (expandCustomSources) "收起服务器扩展" else "自定义服务器扩展",
+                    selected = expandCustomSources,
+                    accentSelected = expandCustomSources,
+                    compact = true,
+                    onClick = { expandCustomSources = !expandCustomSources },
+                )
+                if (expandCustomSources) {
+                    val customSources = MusicSource.entries.filterNot { it.builtIn }
+                    val activeCustom = state.online.source.takeIf { !it.builtIn } ?: customSources.first()
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        customSources.forEach { source ->
+                            GlassChip(
+                                text = source.label,
+                                selected = state.online.source == source,
+                                accentSelected = true,
+                                compact = true,
+                                onClick = { onlineActions.configure(source) },
+                            )
+                        }
+                    }
+                    GlassTextField(
+                        value = if (!state.online.source.builtIn) state.online.endpoint else "",
+                        onValueChange = { onlineActions.configure(activeCustom, it) },
+                        placeholder = "HTTPS 服务地址（不含查询参数或凭证）",
+                        leadingIcon = null,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    val hint = when (activeCustom) {
+                        MusicSource.Netease -> "填写自建 NeteaseCloudMusicApi 根地址"
+                        MusicSource.QQ -> "填写自建 musicApi 服务入口"
+                        MusicSource.Xinghai -> "先配置网易云搜索服务，再填写星海解析地址"
+                        MusicSource.Youtube -> "填写 yt_search 服务地址，点歌后在外部打开"
+                        else -> ""
+                    }
+                    Text(hint, style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassActionButton(
+                            text = "用该源去搜索",
+                            height = 36.dp,
+                            onClick = {
+                                if (state.online.source.builtIn) onlineActions.configure(activeCustom)
+                                onOpenSearch()
+                            },
+                        )
+                        GlassChip(
+                            text = "恢复内置聚合",
+                            compact = true,
+                            onClick = { onlineActions.configure(MusicSource.All) },
+                        )
+                    }
+                }
+            }
+        }
+
+        SettingsCard(title = "本地曲库与诊断") {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (actions != null) {
                     GlassActionButton(
                         text = "导入音频",
                         onClick = actions::importAudio,
-                        leadingIcon = {
-                            XianqiIcon(XIcon.Plus, color = Palette.OnBrand, size = 14.dp)
-                        },
+                        leadingIcon = { XianqiIcon(XIcon.Plus, color = Palette.OnBrand, size = 14.dp) },
                     )
                     GlassActionButton(
                         text = "导入文件夹",
                         onClick = actions::importFolder,
                         prominent = false,
-                        leadingIcon = {
-                            XianqiIcon(XIcon.Folder, color = Palette.Brand, size = 14.dp)
-                        },
+                        leadingIcon = { XianqiIcon(XIcon.Folder, color = Palette.Brand, size = 14.dp) },
                     )
-                    GlassChip(
-                        text = "检查文件",
-                        onClick = actions::verifyLibraryFiles,
-                    )
+                    GlassChip(text = "检查文件", onClick = actions::verifyLibraryFiles)
                 }
             }
             if (state.missingTrackIds.isNotEmpty()) {
@@ -179,14 +305,6 @@ internal fun SettingsTab(
                     color = Palette.Danger,
                 )
             }
-        }
-
-        SettingsCard(title = "在线源与本机诊断") {
-            Text(
-                "在线目录：已关闭（Audius 待核准 / Jamendo 仅作非商业候补）。所有诊断数据仅留在本机。",
-                style = MaterialTheme.typography.bodySmall,
-                color = Palette.TextSecondary,
-            )
             GlassChip(
                 text = if (showDiagnostics) "收起本机诊断" else "查看本机诊断",
                 selected = showDiagnostics,
@@ -214,10 +332,23 @@ internal fun SettingsTab(
 }
 
 @Composable
-private fun StatBadge(value: String, label: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+private fun StatusPill(text: String, fg: Color, bg: Color, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = fg, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+@Composable
+private fun StatBadge(value: String, label: String, modifier: Modifier = Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(value, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-        Text(label, color = Color.White.copy(alpha = 0.82f), style = MaterialTheme.typography.labelSmall)
+        Text(label, color = Color.White.copy(alpha = 0.84f), style = MaterialTheme.typography.labelSmall)
     }
 }
 
