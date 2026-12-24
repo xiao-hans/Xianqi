@@ -1,8 +1,13 @@
 package com.xianqi.music.ui.glass
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
@@ -170,9 +175,11 @@ fun GlassSurface(
         )
     } else {
         val cardFill = if (fill == stdFill) Palette.CardBg else fill
-        val borderColor = Palette.CardBorder
-        val shadowColor = Palette.CardShadow
-        val cardElevation = if (isDark) 0.dp else (elevation * 0.45f).coerceAtMost(5.dp)
+        // 落地 Mose moseSurface 三层静态表面：柔和底部接触影 + 极细冷灰内描边 + 顶部约 1dp 环境内高光
+        val contactAmbient = Color(0x141F2636)
+        val contactSpot = Color(0x28192239)
+        val cardElevation = if (isDark) 0.dp else (elevation * 0.52f).coerceAtMost(6.dp)
+        val drawAmbientFillWash = cardFill.alpha > 0.05f
 
         Box(
             modifier = modifier
@@ -181,8 +188,8 @@ fun GlassSurface(
                         Modifier.shadow(
                             elevation = cardElevation,
                             shape = shape,
-                            ambientColor = shadowColor,
-                            spotColor = shadowColor,
+                            ambientColor = contactAmbient,
+                            spotColor = contactSpot,
                         )
                     } else {
                         Modifier
@@ -191,19 +198,65 @@ fun GlassSurface(
                 .clip(shape)
                 .drawWithCache {
                     val outline = shape.createOutline(size, layoutDirection, this)
-                    val strokePx = 0.75.dp.toPx()
-                    val topRim = Brush.verticalGradient(
+                    val h = size.height.coerceAtLeast(1f)
+                    // 由于外层已 clip(shape)，双倍线宽绘制后恰好保留完整内侧描边厚度
+                    val innerBorderWidthPx = 0.85.dp.toPx() * 2f
+                    val topRimWidthPx = 1.dp.toPx() * 2f
+                    val topWashEndY = (h * 0.38f).coerceAtMost(20.dp.toPx()).coerceAtLeast(1f)
+                    val topRimEndY = (h * 0.42f).coerceAtMost(16.dp.toPx()).coerceAtLeast(1f)
+                    val bottomContactStartY = (h - 6.dp.toPx().coerceAtMost(h * 0.32f)).coerceAtLeast(0f)
+
+                    val topAmbientWash = Brush.verticalGradient(
                         colors = listOf(
-                            if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.90f),
-                            borderColor,
+                            if (isDark) Color.White.copy(alpha = 0.045f) else Color.White.copy(alpha = 0.20f),
+                            Color.Transparent,
                         ),
                         startY = 0f,
-                        endY = size.height,
+                        endY = topWashEndY,
                     )
+                    val bottomContactWash = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            if (isDark) Color(0x2E000000) else Color(0x0A1F2636),
+                        ),
+                        startY = bottomContactStartY,
+                        endY = h,
+                    )
+                    val coolInnerStroke = Brush.verticalGradient(
+                        colorStops = if (isDark) {
+                            arrayOf(
+                                0.0f to Color(0x30FFFFFF),
+                                0.26f to Color(0x268A90A6),
+                                1.0f to Color(0x3005060A),
+                            )
+                        } else {
+                            arrayOf(
+                                0.0f to Color(0x14707385),
+                                0.34f to Color(0x1C707385),
+                                1.0f to Color(0x2A4D5368),
+                            )
+                        },
+                        startY = 0f,
+                        endY = h,
+                    )
+                    val topHighlightRim = Brush.verticalGradient(
+                        colors = listOf(
+                            if (isDark) Color.White.copy(alpha = 0.19f) else Color.White.copy(alpha = 0.88f),
+                            Color.Transparent,
+                        ),
+                        startY = 0f,
+                        endY = topRimEndY,
+                    )
+
                     onDrawWithContent {
                         drawOutline(outline, color = cardFill, style = Fill)
+                        if (drawAmbientFillWash) {
+                            drawOutline(outline, brush = topAmbientWash, style = Fill)
+                            drawOutline(outline, brush = bottomContactWash, style = Fill)
+                        }
                         drawContent()
-                        drawOutline(outline, brush = topRim, style = Stroke(strokePx))
+                        drawOutline(outline, brush = coolInnerStroke, style = Stroke(innerBorderWidthPx))
+                        drawOutline(outline, brush = topHighlightRim, style = Stroke(topRimWidthPx))
                     }
                 },
             content = content,
@@ -231,10 +284,10 @@ fun GlassChip(
         else -> Glass.ChipFill
     }
     val targetBorder = when {
-        selected && accentSelected -> accent.copy(alpha = if (isDark) 0.75f else 0.65f)
-        selected -> if (isDark) Color.White.copy(alpha = 0.22f) else Palette.CardBorder
+        selected && accentSelected -> accent.copy(alpha = if (isDark) 0.78f else 0.68f)
+        selected -> if (isDark) Color(0x3298A0B8) else Color(0x24707385)
         quiet -> Color.Transparent
-        else -> Palette.CardBorder
+        else -> if (isDark) Color(0x228A90A6) else Color(0x1C707385)
     }
     val targetText = when {
         selected && accentSelected -> accent
@@ -242,21 +295,34 @@ fun GlassChip(
         quiet -> Palette.TextSecondary
         else -> Palette.TextPrimary
     }
-    val animFill by animateColorAsState(targetFill, GlassMotion.ColorTween, label = "chipFill")
-    val animBorder by animateColorAsState(targetBorder, GlassMotion.ColorTween, label = "chipBorder")
-    val animText by animateColorAsState(targetText, GlassMotion.ColorTween, label = "chipText")
+    val targetTopRimAlpha = when {
+        selected && accentSelected -> if (isDark) 0.20f else 0.55f
+        selected -> if (isDark) 0.20f else 0.88f
+        quiet -> 0f
+        else -> if (isDark) 0.08f else 0.48f
+    }
+    val chipColorSpec = tween<Color>(durationMillis = 200, easing = GlassMotion.MoseSnapEase)
+    val animFill by animateColorAsState(targetFill, chipColorSpec, label = "chipFill")
+    val animBorder by animateColorAsState(targetBorder, chipColorSpec, label = "chipBorder")
+    val animText by animateColorAsState(targetText, chipColorSpec, label = "chipText")
+    val animTopRim by animateColorAsState(
+        Color.White.copy(alpha = targetTopRimAlpha),
+        chipColorSpec,
+        label = "chipTopRim",
+    )
+    val borderWidthDp = if (selected && accentSelected) 1.25.dp else 0.8.dp
 
     Box(
         modifier = modifier
             .height(if (compact) 30.dp else 34.dp)
-            .tactileClickable(pressedScale = 0.94f, haptic = true, onClick = onClick)
+            .tactileClickable(pressedScale = 0.945f, haptic = true, onClick = onClick)
             .then(
                 if (selected && !accentSelected && !isDark) {
                     Modifier.shadow(
                         elevation = 3.dp,
                         shape = CapsuleShape,
-                        ambientColor = Palette.CardShadow,
-                        spotColor = Palette.CardShadow,
+                        ambientColor = Color(0x141F2636),
+                        spotColor = Color(0x24192239),
                     )
                 } else {
                     Modifier
@@ -264,28 +330,51 @@ fun GlassChip(
             )
             .clip(CapsuleShape)
             .background(animFill, CapsuleShape)
-            .then(
-                if (animBorder.alpha > 0.01f) {
-                    Modifier.border(
-                        width = if (selected && accentSelected) 1.25.dp else 0.75.dp,
-                        color = animBorder,
-                        shape = CapsuleShape,
-                    )
-                } else {
-                    Modifier
-                },
-            )
+            .drawWithCache {
+                val outline = CapsuleShape.createOutline(size, layoutDirection, this)
+                val h = size.height.coerceAtLeast(1f)
+                val rimStrokePx = 0.9.dp.toPx() * 2f
+                val rimEndY = (h * 0.55f).coerceAtLeast(1f)
+                val borderStrokePx = borderWidthDp.toPx() * 2f
+                val topRimBrush = Brush.verticalGradient(
+                    colors = listOf(Color.White, Color.Transparent),
+                    startY = 0f,
+                    endY = rimEndY,
+                )
+                onDrawWithContent {
+                    drawContent()
+                    if (animBorder.alpha > 0.01f) {
+                        drawOutline(outline, color = animBorder, style = Stroke(borderStrokePx))
+                    }
+                    if (animTopRim.alpha > 0.01f) {
+                        drawOutline(
+                            outline = outline,
+                            brush = topRimBrush,
+                            alpha = animTopRim.alpha,
+                            style = Stroke(rimStrokePx),
+                        )
+                    }
+                }
+            }
             .padding(horizontal = if (compact) 11.dp else 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (selected && accentSelected) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .background(accent, CircleShape),
-                )
-                Spacer(Modifier.width(6.dp))
+            AnimatedVisibility(
+                visible = selected && accentSelected,
+                enter = fadeIn(tween(180, easing = GlassMotion.MoseSnapEase)) +
+                    expandHorizontally(tween(200, easing = GlassMotion.MoseSnapEase)),
+                exit = fadeOut(tween(120, easing = GlassMotion.MoseSnapEase)) +
+                    shrinkHorizontally(tween(160, easing = GlassMotion.MoseSnapEase)),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .background(accent, CircleShape),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
             }
             Text(
                 text = text,

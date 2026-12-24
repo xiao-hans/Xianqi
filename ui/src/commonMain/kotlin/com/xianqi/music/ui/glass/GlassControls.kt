@@ -53,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
@@ -63,11 +64,13 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
@@ -230,37 +233,121 @@ fun LiquidGlassButton(
             dark -> Glass.ClearSurface
             else -> Palette.SearchBg
         }
+        val isLightSurface = when {
+            tint.isSpecified -> fallbackBg.luminance() > 0.55f
+            dark -> false
+            else -> !isDark
+        }
+        val restRingColor = when {
+            tint.isSpecified && !isLightSurface -> Color.White.copy(alpha = 0.28f)
+            isLightSurface -> Color(0x22707385)
+            else -> Color(0x2A8A90A6)
+        }
+        val restTopHighlightAlpha = when {
+            tint.isSpecified && !isLightSurface -> 0.42f
+            isLightSurface -> 0.78f
+            else -> 0.24f
+        }
+        val restBottomEdgeColor = if (isLightSurface) Color(0x16111322) else Color(0x2C000000)
+        val pressedInnerShadowColor = if (isLightSurface) Color(0x24141524) else Color(0x42000000)
         Modifier
             .then(
                 if (isInteractive && enabled) {
                     Modifier.graphicsLayer {
-                        val s = lerp(1f, 0.965f, interactiveHighlight.pressProgress)
+                        val p = interactiveHighlight.pressProgress
+                        val s = lerp(1f, 0.955f, p)
                         scaleX = s
                         scaleY = s
+                        translationY = lerp(0f, 0.9.dp.toPx(), p)
                     }
                 } else {
                     Modifier
                 },
             )
             .then(
-                if (!isDark && tint.isSpecified) {
-                    Modifier.shadow(
+                when {
+                    !isDark && tint.isSpecified -> Modifier.shadow(
                         elevation = 6.dp,
                         shape = shape,
-                        ambientColor = tint.copy(alpha = 0.30f),
-                        spotColor = tint.copy(alpha = 0.30f),
+                        ambientColor = tint.copy(alpha = 0.24f),
+                        spotColor = tint.copy(alpha = 0.32f),
                     )
-                } else {
-                    Modifier
+                    !isDark && !dark -> Modifier.shadow(
+                        elevation = 2.dp,
+                        shape = shape,
+                        ambientColor = Color(0x121F2636),
+                        spotColor = Color(0x1E192239),
+                    )
+                    else -> Modifier
                 },
             )
             .clip(shape)
             .background(fallbackBg, shape)
-            .border(
-                width = 0.75.dp,
-                color = if (tint.isSpecified) Color.White.copy(alpha = 0.25f) else Palette.CardBorder,
-                shape = shape,
-            )
+            .drawWithCache {
+                val outline = shape.createOutline(size, layoutDirection, this)
+                val h = size.height.coerceAtLeast(1f)
+                val ringWidthPx = 0.85.dp.toPx() * 2f
+                val topRimWidthPx = 1.dp.toPx() * 2f
+                val bottomRimWidthPx = 1.1.dp.toPx() * 2f
+                val pressedShadowWidthPx = 3.2.dp.toPx() * 2f
+                val topRimEndY = (h * 0.48f).coerceAtMost(12.dp.toPx()).coerceAtLeast(1f)
+                val bottomRimStartY = (h * 0.56f).coerceAtLeast(h - 10.dp.toPx()).coerceAtLeast(0f)
+                val pressedShadowEndY = (h * 0.52f).coerceAtMost(14.dp.toPx()).coerceAtLeast(1f)
+
+                val topHighlightBrush = Brush.verticalGradient(
+                    colors = listOf(Color.White, Color.Transparent),
+                    startY = 0f,
+                    endY = topRimEndY,
+                )
+                val bottomBevelBrush = Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, restBottomEdgeColor),
+                    startY = bottomRimStartY,
+                    endY = h,
+                )
+                val pressedTopRecessBrush = Brush.verticalGradient(
+                    colors = listOf(pressedInnerShadowColor, Color.Transparent),
+                    startY = 0f,
+                    endY = pressedShadowEndY,
+                )
+                onDrawWithContent {
+                    drawContent()
+                    val p = if (isInteractive && enabled) {
+                        interactiveHighlight.pressProgress.fastCoerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    // 常态：顶部环境高光 + 底部轻暗边 + 极细内环，呈现微凸键帽层次
+                    if (p < 0.99f) {
+                        val restFade = 1f - p
+                        drawOutline(
+                            outline = outline,
+                            brush = bottomBevelBrush,
+                            alpha = restFade,
+                            style = Stroke(bottomRimWidthPx),
+                        )
+                        drawOutline(
+                            outline = outline,
+                            brush = topHighlightBrush,
+                            alpha = restTopHighlightAlpha * restFade,
+                            style = Stroke(topRimWidthPx),
+                        )
+                    }
+                    // 按压态：切换为顶部柔和内凹暗影，模拟键帽轻压反馈
+                    if (p > 0.01f) {
+                        drawOutline(
+                            outline = outline,
+                            brush = pressedTopRecessBrush,
+                            alpha = p,
+                            style = Stroke(pressedShadowWidthPx),
+                        )
+                    }
+                    drawOutline(
+                        outline = outline,
+                        color = restRingColor,
+                        style = Stroke(ringWidthPx),
+                    )
+                }
+            }
             .then(if (isInteractive && enabled) interactiveHighlight.modifier else Modifier)
             .then(if (isInteractive && enabled) interactiveHighlight.gestureModifier else Modifier)
     }
@@ -332,10 +419,21 @@ internal fun GlassTextField(
     val inSampled = LocalGlassInSampledContent.current
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
+    val focusColorSpec = tween<Color>(durationMillis = 200, easing = GlassMotion.MoseSnapEase)
     val focusRing by animateColorAsState(
-        targetValue = if (focused) Palette.Brand.copy(alpha = 0.75f) else Color.Transparent,
-        animationSpec = tween(180),
+        targetValue = if (focused) Palette.Brand.copy(alpha = 0.78f) else Color.Transparent,
+        animationSpec = focusColorSpec,
         label = "fieldFocusRing",
+    )
+    val focusProgress by animateFloatAsState(
+        targetValue = if (focused) 1f else 0f,
+        animationSpec = tween(durationMillis = 200, easing = GlassMotion.MoseSnapEase),
+        label = "fieldFocusProgress",
+    )
+    val leadingColor by animateColorAsState(
+        targetValue = if (focused) Palette.Brand else Palette.TextSecondary,
+        animationSpec = focusColorSpec,
+        label = "fieldLeadingColor",
     )
     val shape = if (!inSampled) CapsuleShape else FieldShape
 
@@ -352,7 +450,17 @@ internal fun GlassTextField(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(46.dp)
-                .then(if (focused) Modifier.border(1.5.dp, focusRing, shape) else Modifier),
+                .then(
+                    if (focusRing.alpha > 0.01f) {
+                        Modifier.border(
+                            width = lerp(0.85f, 1.5f, focusProgress).dp,
+                            color = focusRing,
+                            shape = shape,
+                        )
+                    } else {
+                        Modifier
+                    },
+                ),
             shape = shape,
             fill = if (inSampled) Palette.SearchBg else Glass.Fill,
             elevation = if (inSampled) 0.dp else 8.dp,
@@ -368,7 +476,7 @@ internal fun GlassTextField(
                 if (leadingIcon != null) {
                     XianqiIcon(
                         icon = leadingIcon,
-                        color = if (focused) Palette.Brand else Palette.TextSecondary,
+                        color = leadingColor,
                         size = 18.dp,
                     )
                     Spacer(Modifier.width(10.dp))
@@ -872,9 +980,17 @@ fun LiquidProgressSlider(
     }
 
     val trackStrokeDp by animateFloatAsState(
-        targetValue = if (scrubbing) 5.5f else 3.4f,
+        targetValue = if (scrubbing) 5.8f else 3.4f,
         animationSpec = GlassMotion.TactileSpring,
         label = "sliderTrackStroke",
+    )
+    val scrubGlow by animateFloatAsState(
+        targetValue = if (enabled && scrubbing) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (scrubbing) 140 else 260,
+            easing = GlassMotion.MoseSnapEase,
+        ),
+        label = "sliderScrubGlow",
     )
 
     BoxWithConstraints(
@@ -892,7 +1008,7 @@ fun LiquidProgressSlider(
                 valueRange = 0f..1f,
                 visibilityThreshold = 0.001f,
                 initialScale = 1f,
-                pressedScale = 1.65f,
+                pressedScale = 1.56f,
                 onDragStarted = {
                     if (enabled) {
                         scrubbing = true
@@ -911,7 +1027,11 @@ fun LiquidProgressSlider(
                     if (!enabled) return@DampedDragAnimation
                     val dir = if (isLtr) 1f else -1f
                     val delta = dragAmount.x / trackWidth * dir
-                    val next = (targetValue + delta).fastCoerceIn(0f, 1f)
+                    val prev = targetValue
+                    val next = (prev + delta).fastCoerceIn(0f, 1f)
+                    if (prev > 0f && prev < 1f && (next == 0f || next == 1f)) {
+                        haptics.tick()
+                    }
                     updateValue(next)
                     latestOnScrubbing(true, next)
                 },
@@ -953,6 +1073,8 @@ fun LiquidProgressSlider(
             ) {
                 val cy = size.height / 2f
                 val strokePx = trackStrokeDp.dp.toPx()
+                val glowExtraPx = lerp(3.0f, 7.5f, scrubGlow).dp.toPx()
+                val glowAlpha = lerp(0.24f, 0.42f, scrubGlow)
                 val activeW = (size.width * dragAnim.progress).fastCoerceIn(0f, size.width)
 
                 drawLine(
@@ -966,10 +1088,10 @@ fun LiquidProgressSlider(
                 if (activeW > 0.5f) {
                     if (waveAmp <= 0.01f) {
                         drawLine(
-                            color = accentColor.copy(alpha = 0.28f),
+                            color = accentColor.copy(alpha = glowAlpha),
                             start = Offset(0f, cy),
                             end = Offset(activeW, cy),
-                            strokeWidth = strokePx + 3.dp.toPx(),
+                            strokeWidth = strokePx + glowExtraPx,
                             cap = StrokeCap.Round,
                         )
                         drawLine(
@@ -977,6 +1099,15 @@ fun LiquidProgressSlider(
                             start = Offset(0f, cy),
                             end = Offset(activeW, cy),
                             strokeWidth = strokePx,
+                            cap = StrokeCap.Round,
+                        )
+                        // 细微镜面丝光，强化液态轨道质感
+                        val sheenY = cy - strokePx * 0.22f
+                        drawLine(
+                            color = Color.White.copy(alpha = lerp(0.22f, 0.50f, scrubGlow)),
+                            start = Offset(0f, sheenY),
+                            end = Offset(activeW, sheenY),
+                            strokeWidth = (strokePx * 0.26f).coerceAtLeast(0.8.dp.toPx()),
                             cap = StrokeCap.Round,
                         )
                     } else {
@@ -1006,9 +1137,9 @@ fun LiquidProgressSlider(
 
                         drawPath(
                             path = wavePath,
-                            color = accentColor.copy(alpha = 0.26f),
+                            color = accentColor.copy(alpha = glowAlpha),
                             style = Stroke(
-                                width = strokePx + 3.dp.toPx(),
+                                width = strokePx + glowExtraPx,
                                 cap = StrokeCap.Round,
                                 join = StrokeJoin.Round,
                             ),
@@ -1021,6 +1152,24 @@ fun LiquidProgressSlider(
                                 cap = StrokeCap.Round,
                                 join = StrokeJoin.Round,
                             ),
+                        )
+                    }
+
+                    // 拖拽时在当前把手处绽放柔和微光尾迹
+                    if (scrubGlow > 0.01f) {
+                        val tipRadius = lerp(9f, 18f, scrubGlow).dp.toPx()
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.28f * scrubGlow),
+                                    accentColor.copy(alpha = 0.36f * scrubGlow),
+                                    Color.Transparent,
+                                ),
+                                center = Offset(activeW, cy),
+                                radius = tipRadius,
+                            ),
+                            radius = tipRadius,
+                            center = Offset(activeW, cy),
                         )
                     }
                 }
@@ -1056,32 +1205,36 @@ fun LiquidProgressSlider(
                         highlight = {
                             val p = dragAnim.pressProgress
                             Highlight.Ambient.copy(
-                                width = 0.65.dp,
-                                blurRadius = 0.3.dp,
-                                alpha = lerp(0.55f, 1f, p),
+                                width = 0.7.dp,
+                                blurRadius = 0.35.dp,
+                                alpha = lerp(0.62f, 1f, p),
                             )
                         },
                         shadow = {
+                            val p = dragAnim.pressProgress
                             Shadow(
-                                radius = 6.dp,
-                                offset = DpOffset(0.dp, 2.dp),
-                                color = Color.Black.copy(alpha = 0.35f),
+                                radius = (lerp(6f, 10f, p)).dp,
+                                offset = DpOffset(0.dp, lerp(2f, 3f, p).dp),
+                                color = Color.Black.copy(alpha = lerp(0.30f, 0.42f, p)),
                             )
                         },
                         innerShadow = {
                             val p = dragAnim.pressProgress
-                            InnerShadow(radius = 3.dp * p, alpha = p)
+                            InnerShadow(radius = 3.dp * p, alpha = p * 0.85f)
                         },
                         layerBlock = {
                             scaleX = dragAnim.scaleX
                             scaleY = dragAnim.scaleY
-                            val stretch = (abs(dragAnim.velocity) / 14f).fastCoerceIn(0f, 0.22f)
+                            val stretch = (abs(dragAnim.velocity) / 11f).fastCoerceIn(0f, 0.24f)
                             scaleX /= 1f - stretch
                             scaleY *= 1f - stretch * 0.32f
                         },
                         onDrawSurface = {
                             val p = dragAnim.pressProgress
-                            drawRect(Color.White.copy(alpha = 1f - p * 0.88f))
+                            drawRect(Color.White.copy(alpha = 1f - p * 0.82f))
+                            if (p > 0.01f) {
+                                drawRect(accentColor.copy(alpha = 0.14f * p))
+                            }
                         },
                     )
                     .size(20.dp, 13.dp),
