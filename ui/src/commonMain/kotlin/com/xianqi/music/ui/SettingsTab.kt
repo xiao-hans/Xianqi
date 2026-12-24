@@ -77,11 +77,7 @@ internal fun SettingsTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    XianqiEmblem(
-                        Modifier.size(48.dp),
-                        accentColor = Palette.Brand,
-                        cornerRadiusFraction = 0.28f,
-                    )
+                    XianqiEmblem(Modifier.size(46.dp))
                     Column {
                         Text(
                             "弦栖 · Xianqi",

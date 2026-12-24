@@ -121,9 +121,9 @@ internal fun GlassSideRail(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             XianqiEmblem(
-                modifier = Modifier.size(34.dp),
-                accentColor = Palette.Brand,
-                cornerRadiusFraction = 0.28f,
+                modifier = Modifier.size(24.dp),
+                waveColor = Palette.Brand,
+                bare = true,
             )
             Spacer(Modifier.height(14.dp))
             Column(

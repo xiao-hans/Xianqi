@@ -128,18 +128,33 @@ private fun OnlineDiscoverHome(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                XianqiEmblem(
-                    Modifier.size(32.dp),
-                    accentColor = Palette.Brand,
-                    cornerRadiusFraction = 0.28f,
-                )
-                Text(
-                    "弦栖",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Palette.TextPrimary,
-                    modifier = Modifier.weight(1f),
-                )
+                GlassSurface(
+                    shape = CapsuleShape,
+                    liquid = false,
+                    elevation = 2.dp,
+                    modifier = Modifier.height(38.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(horizontal = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        XianqiEmblem(
+                            modifier = Modifier.size(19.dp),
+                            waveColor = Palette.Brand,
+                            bare = true,
+                        )
+                        Text(
+                            "弦栖",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Palette.TextPrimary,
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
                 GlassCircleButton(
                     icon = if (state.settings.themeMode == ThemeMode.Dark) XIcon.Sun else XIcon.Moon,
                     contentDescription = "切换主题",
@@ -423,18 +438,33 @@ private fun LocalFallbackHome(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                XianqiEmblem(
-                    Modifier.size(32.dp),
-                    accentColor = Palette.Brand,
-                    cornerRadiusFraction = 0.28f,
-                )
-                Text(
-                    "弦栖",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Palette.TextPrimary,
-                    modifier = Modifier.weight(1f),
-                )
+                GlassSurface(
+                    shape = CapsuleShape,
+                    liquid = false,
+                    elevation = 2.dp,
+                    modifier = Modifier.height(38.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(horizontal = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        XianqiEmblem(
+                            modifier = Modifier.size(19.dp),
+                            waveColor = Palette.Brand,
+                            bare = true,
+                        )
+                        Text(
+                            "弦栖",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Palette.TextPrimary,
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
                 GlassCircleButton(
                     icon = if (state.settings.themeMode == ThemeMode.Dark) XIcon.Sun else XIcon.Moon,
                     contentDescription = "切换主题",
