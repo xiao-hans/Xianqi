@@ -2,6 +2,7 @@ package com.xianqi.music.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,7 +21,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -172,60 +172,107 @@ internal fun onlinePlaylistNameError(shelf: OnlineShelf, input: String): String?
     return null
 }
 
+private fun chartAccentColor(chart: Chart, isDark: Boolean): Color = when (chart) {
+    Chart.Hot -> if (isDark) Color(0xFFFF8FA0) else Color(0xFFB02E44)
+    Chart.New -> if (isDark) Color(0xFF5CE0BC) else Color(0xFF0F6F58)
+    Chart.Trending -> if (isDark) Color(0xFFB0A4FF) else Color(0xFF5040C4)
+    Chart.Mix -> if (isDark) Color(0xFF7BC8F0) else Color(0xFF1F638A)
+}
+
 /** Shared symmetric 3-column chart card grid used by Discover and Search. */
 @Composable
 internal fun SymmetricChartGrid(onOpenChart: (Chart) -> Unit) {
+    val isDark = Palette.IsDark
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         listOf(Chart.Hot, Chart.New, Chart.Trending).forEach { chart ->
+            val accent = chartAccentColor(chart, isDark)
+            val washStart = accent.copy(alpha = if (isDark) 0.16f else 0.10f)
+            val washEnd = accent.copy(alpha = if (isDark) 0.03f else 0.01f)
             GlassSurface(
                 shape = RoundedCornerShape(18.dp),
                 liquid = false,
                 elevation = 2.dp,
                 modifier = Modifier
                     .weight(1f)
-                    .height(96.dp)
+                    .height(98.dp)
                     .tactileClickable(pressedScale = 0.96f, haptic = true) { onOpenChart(chart) },
             ) {
-                Column(
+                Box(
                     Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 8.dp, vertical = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceBetween,
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(washStart, washEnd),
+                                start = Offset.Zero,
+                                end = Offset(320f, 320f),
+                            ),
+                        ),
                 ) {
-                    Box(
-                        Modifier
-                            .clip(CapsuleShape)
-                            .background(Palette.AccentSoft)
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = chart.shortTag,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Palette.Brand,
-                            maxLines = 1,
+                    Canvas(Modifier.matchParentSize()) {
+                        val center = Offset(size.width * 0.92f, size.height * 0.14f)
+                        val stroke = Stroke(width = 1.dp.toPx())
+                        drawCircle(
+                            color = accent.copy(alpha = if (isDark) 0.13f else 0.10f),
+                            radius = size.minDimension * 0.34f,
+                            center = center,
+                            style = stroke,
+                        )
+                        drawCircle(
+                            color = accent.copy(alpha = if (isDark) 0.08f else 0.06f),
+                            radius = size.minDimension * 0.54f,
+                            center = center,
+                            style = stroke,
                         )
                     }
-                    Text(
-                        text = chart.label,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Palette.TextPrimary,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = chart.shortSource,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Palette.TextSecondary,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                    )
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 11.dp, vertical = 11.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(accent),
+                            )
+                            Text(
+                                text = chart.shortTag,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    letterSpacing = 0.8.sp,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                fontWeight = FontWeight.Bold,
+                                color = accent,
+                                maxLines = 1,
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = chart.label,
+                                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = Palette.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = chart.shortSource,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Palette.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -252,25 +299,37 @@ internal fun OnlineTrackRow(
     val resolvedBitmap = if (isCurrent && currentCover != null) currentCover else thumbnail
     val subtitleText = listOf(song.artist.ifBlank { "未知艺人" }, song.source.label).joinToString(" · ")
 
+    val rowShape = RoundedCornerShape(18.dp)
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(rowShape)
                 .background(if (isCurrent) Palette.AccentSoft else Color.Transparent)
+                .then(
+                    if (isCurrent) {
+                        Modifier.border(
+                            width = 0.75.dp,
+                            color = Palette.Brand.copy(alpha = if (Palette.IsDark) 0.34f else 0.22f),
+                            shape = rowShape,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
                 .tactileClickable(pressedScale = 0.985f, haptic = true, onClick = onClick)
-                .padding(vertical = 8.dp, horizontal = if (isCurrent) 6.dp else 0.dp),
+                .padding(vertical = 8.dp, horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (rank != null) {
                 Text(
                     text = rank.toString().padStart(2, '0'),
-                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                     fontWeight = if (rank <= 3) FontWeight.Bold else FontWeight.Medium,
                     color = if (rank <= 3) Palette.Brand else Palette.TextSecondary,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.width(24.dp),
+                    modifier = Modifier.width(26.dp),
                 )
             }
 
@@ -280,7 +339,7 @@ internal fun OnlineTrackRow(
                     title = song.title,
                     bitmap = resolvedBitmap,
                     modifier = Modifier.fillMaxSize(),
-                    cornerRadius = 12.dp,
+                    cornerRadius = 10.dp,
                 )
                 if (isCurrent && isPlaying) {
                     Box(
@@ -376,7 +435,7 @@ internal fun OnlineTrackRow(
         }
         if (showDivider) {
             HorizontalDivider(
-                modifier = Modifier.padding(start = if (rank != null) 98.dp else 62.dp),
+                modifier = Modifier.padding(start = if (rank != null) 106.dp else 68.dp),
                 thickness = 0.5.dp,
                 color = Palette.Divider.copy(alpha = 0.45f),
             )
@@ -423,12 +482,20 @@ internal fun OnlineChartDetailView(
         contentPadding = contentPadding,
     ) {
         item("chart-header") {
+            val headerShape = RoundedCornerShape(24.dp)
             Box(
                 Modifier
                     .fillMaxWidth()
                     .padding(bottom = 12.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Brush.linearGradient(gradient)),
+                    .clip(headerShape)
+                    .background(Brush.linearGradient(gradient))
+                    .border(
+                        width = 0.75.dp,
+                        brush = Brush.verticalGradient(
+                            listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.04f)),
+                        ),
+                        shape = headerShape,
+                    ),
             ) {
                 Canvas(Modifier.matchParentSize()) {
                     val radius = size.height * 0.52f
@@ -443,7 +510,7 @@ internal fun OnlineChartDetailView(
                     }
                 }
                 Column(
-                    Modifier.fillMaxWidth().padding(18.dp),
+                    Modifier.fillMaxWidth().padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     Row(
@@ -461,7 +528,7 @@ internal fun OnlineChartDetailView(
                             Text(
                                 text = if (songs.isEmpty()) chart.subtitle else "${chart.subtitle} · ${songs.size} 首",
                                 color = Color.White.copy(alpha = 0.82f),
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                             )
                         }
                         if (leadSong != null) {
@@ -470,7 +537,7 @@ internal fun OnlineChartDetailView(
                                 title = leadSong.title,
                                 bitmap = leadCover,
                                 modifier = Modifier.size(68.dp),
-                                cornerRadius = 14.dp,
+                                cornerRadius = 10.dp,
                             )
                         }
                     }
@@ -612,13 +679,21 @@ internal fun OnlinePlaylistDetailView(
         contentPadding = contentPadding,
     ) {
         item("online-pl-header") {
+            val headerShape = RoundedCornerShape(24.dp)
             Box(
                 Modifier
                     .fillMaxWidth()
                     .padding(bottom = 12.dp)
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(headerShape)
                     .background(Brush.linearGradient(gradient))
-                    .padding(18.dp),
+                    .border(
+                        width = 0.75.dp,
+                        brush = Brush.verticalGradient(
+                            listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.04f)),
+                        ),
+                        shape = headerShape,
+                    )
+                    .padding(14.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Row(
@@ -631,13 +706,13 @@ internal fun OnlinePlaylistDetailView(
                                 title = name,
                                 bitmap = leadCover,
                                 modifier = Modifier.size(80.dp),
-                                cornerRadius = 14.dp,
+                                cornerRadius = 10.dp,
                             )
                         } else {
                             Box(
                                 Modifier
                                     .size(80.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(Color.White.copy(alpha = 0.16f)),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -660,7 +735,7 @@ internal fun OnlinePlaylistDetailView(
                             Text(
                                 text = "${if (isLikedList) "在线红心收藏" else "自建在线歌单"} · ${songs.size} 首",
                                 color = Color.White.copy(alpha = 0.82f),
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                             )
                         }
                     }
@@ -802,32 +877,32 @@ internal fun OnlineShelfTab(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = 84.dp)
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(22.dp))
                         .background(
                             Brush.linearGradient(
                                 listOf(Color(0xFF3A1422), Color(0xFF5D2134), Color(0xFF772D43)),
                             ),
                         )
                         .tactileClickable(pressedScale = 0.985f, haptic = true) { onOpenPlaylist(LIKED) }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(12.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (likedLead != null) {
                             TrackArtwork(
                                 trackId = likedLead.key.hashCode().toLong(),
                                 title = LIKED,
                                 bitmap = likedCover,
-                                modifier = Modifier.size(58.dp),
-                                cornerRadius = 12.dp,
+                                modifier = Modifier.size(60.dp),
+                                cornerRadius = 10.dp,
                             )
                         } else {
                             Box(
                                 Modifier
-                                    .size(58.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .size(60.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(Color.White.copy(alpha = 0.18f)),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -844,7 +919,7 @@ internal fun OnlineShelfTab(
                             Text(
                                 if (likedSongs.isEmpty()) "点心形收藏喜欢的歌曲" else "${likedSongs.size} 首红心歌曲",
                                 color = Color.White.copy(alpha = 0.80f),
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                             )
                         }
                         LiquidGlassButton(
@@ -873,7 +948,7 @@ internal fun OnlineShelfTab(
                 ) {
                     Text(
                         "自建在线歌单 (${customNames.size})",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.Bold,
                         color = Palette.TextPrimary,
                         modifier = Modifier.weight(1f),
@@ -913,7 +988,7 @@ internal fun OnlineShelfTab(
                                     .weight(1f)
                                     .tactileClickable(pressedScale = 0.97f, haptic = true) { onOpenPlaylist(name) },
                             ) {
-                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
                                         if (first != null) {
                                             TrackArtwork(
@@ -921,14 +996,14 @@ internal fun OnlineShelfTab(
                                                 title = name,
                                                 bitmap = cover,
                                                 modifier = Modifier.fillMaxSize(),
-                                                cornerRadius = 12.dp,
+                                                cornerRadius = 10.dp,
                                             )
                                         } else {
                                             val st = coverStyleFor(name.hashCode().toLong(), name)
                                             Box(
                                                 Modifier
                                                     .fillMaxSize()
-                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clip(RoundedCornerShape(10.dp))
                                                     .background(Brush.linearGradient(listOf(st.primary, st.secondary))),
                                                 contentAlignment = Alignment.Center,
                                             ) {
@@ -959,7 +1034,7 @@ internal fun OnlineShelfTab(
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         Text(
                                             "${songs.size} 首",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                             color = Palette.TextSecondary,
                                             modifier = Modifier.weight(1f),
                                         )
@@ -1024,7 +1099,7 @@ internal fun OnlinePlaylistDialog(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(list, color = Palette.TextPrimary, fontWeight = FontWeight.SemiBold)
-                            Text("${songs.size} 首", style = MaterialTheme.typography.labelSmall, color = Palette.TextSecondary)
+                            Text("${songs.size} 首", style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = Palette.TextSecondary)
                         }
                         GlassChip(
                             text = if (included) "已加入" else "加入",

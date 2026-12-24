@@ -1,6 +1,7 @@
 package com.xianqi.music.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -179,37 +180,51 @@ private fun OnlineDiscoverHome(
             }
         }
 
-        // 3. Compact, symmetric 3-part hero card: cover | title+meta | play circle
+        // 3. Concentric hero card: outer 24dp, padding 12dp -> artwork 12dp, top-lit hairline rim
         item("discover-hero") {
+            val heroShape = RoundedCornerShape(24.dp)
             Box(
                 Modifier
                     .fillMaxWidth()
                     .padding(bottom = 16.dp)
-                    .heightIn(min = 96.dp)
-                    .clip(RoundedCornerShape(22.dp))
+                    .heightIn(min = 92.dp)
+                    .clip(heroShape)
                     .background(Brush.linearGradient(listOf(heroStart, heroEnd)))
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.White.copy(alpha = 0.08f), Color.Transparent),
+                        ),
+                    )
+                    .border(
+                        width = 0.75.dp,
+                        brush = Brush.verticalGradient(
+                            listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.05f)),
+                        ),
+                        shape = heroShape,
+                    )
                     .tactileClickable(pressedScale = 0.985f, haptic = true, onClick = startRoam)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(12.dp),
             ) {
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (leadSong != null) {
                         TrackArtwork(
                             trackId = leadSong.key.hashCode().toLong(),
                             title = leadSong.title,
                             bitmap = leadCover,
-                            modifier = Modifier.size(64.dp),
-                            cornerRadius = 14.dp,
+                            modifier = Modifier.size(68.dp),
+                            cornerRadius = 12.dp,
                         )
                     } else {
                         Box(
                             Modifier
-                                .size(64.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.14f)),
+                                .size(68.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.14f))
+                                .border(0.6.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             XianqiIcon(XIcon.Shuffle, color = Color.White, size = 24.dp)
@@ -227,7 +242,7 @@ private fun OnlineDiscoverHome(
                             if (mixSongs.isEmpty()) "网易云 · Audius 双源精选"
                             else "网易云 · Audius · ${mixSongs.size} 首",
                             color = Color.White.copy(alpha = 0.78f),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -435,18 +450,35 @@ private fun LocalFallbackHome(
         item("local-home-hero") {
             val heroStart = lerp(Palette.BrandSecondary, Color(0xFF0A0D12), 0.72f)
             val heroEnd = lerp(Palette.Brand, Color(0xFF0A0D12), 0.56f)
+            val heroShape = RoundedCornerShape(24.dp)
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 96.dp)
-                    .clip(RoundedCornerShape(22.dp))
+                    .heightIn(min = 92.dp)
+                    .clip(heroShape)
                     .background(Brush.linearGradient(listOf(heroStart, heroEnd)))
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.White.copy(alpha = 0.08f), Color.Transparent),
+                        ),
+                    )
+                    .border(
+                        width = 0.75.dp,
+                        brush = Brush.verticalGradient(
+                            listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.05f)),
+                        ),
+                        shape = heroShape,
+                    )
                     .tactileClickable(enabled = actions != null, pressedScale = 0.985f, haptic = true, onClick = startRadio)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(12.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(
-                        Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = 0.14f)),
+                        Modifier
+                            .size(68.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .border(0.6.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
                         XianqiIcon(if (state.library.tracks.isEmpty()) XIcon.Folder else XIcon.Shuffle, color = Color.White, size = 24.dp)
@@ -457,7 +489,7 @@ private fun LocalFallbackHome(
                             if (state.library.tracks.isEmpty()) "导入本地音乐，开始听歌"
                             else "本地 ${state.library.tracks.size} 首 · 随机播放",
                             color = Color.White.copy(alpha = 0.78f),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         )
                     }
                     if (actions != null) {
@@ -523,9 +555,9 @@ private fun LocalFallbackHome(
                         modifier = Modifier.width(132.dp).tactileClickable { onOpenPlaylist(playlist) },
                     ) {
                         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            PlaylistCoverArt(playlist, state.library, coverBitmap, Modifier.fillMaxWidth().aspectRatio(1f), cornerRadius = 12.dp, showPlayBadge = true)
+                            PlaylistCoverArt(playlist, state.library, coverBitmap, Modifier.fillMaxWidth().aspectRatio(1f), cornerRadius = 10.dp, showPlayBadge = true)
                             Text(playlist.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = Palette.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${playlist.items.size} 首", style = MaterialTheme.typography.labelSmall, color = Palette.TextSecondary)
+                            Text("${playlist.items.size} 首", style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = Palette.TextSecondary)
                         }
                     }
                 }
@@ -537,7 +569,7 @@ private fun LocalFallbackHome(
                         modifier = Modifier.width(132.dp).tactileClickable(onClick = onCreatePlaylist),
                     ) {
                         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(Palette.SearchBg), contentAlignment = Alignment.Center) {
+                            Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(Palette.SearchBg), contentAlignment = Alignment.Center) {
                                 XianqiIcon(XIcon.Plus, color = Palette.Brand, size = 28.dp)
                             }
                             Text("新建歌单", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = Palette.TextPrimary)
@@ -561,6 +593,7 @@ private data class QuickCardData(
 
 @Composable
 private fun QuickAccessCard(data: QuickCardData, modifier: Modifier = Modifier) {
+    // Concentric radii: outer 18dp, padding 10dp -> inner icon box 8dp.
     GlassSurface(
         shape = RoundedCornerShape(18.dp),
         liquid = false,
@@ -568,15 +601,20 @@ private fun QuickAccessCard(data: QuickCardData, modifier: Modifier = Modifier) 
         modifier = modifier.tactileClickable(pressedScale = 0.96f, haptic = true, onClick = data.onClick),
     ) {
         Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            Modifier.padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Box(
                 Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(data.iconBg),
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(data.iconBg)
+                    .border(
+                        width = 0.6.dp,
+                        color = data.iconTint.copy(alpha = if (Palette.IsDark) 0.22f else 0.14f),
+                        shape = RoundedCornerShape(8.dp),
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 XianqiIcon(data.icon, color = data.iconTint, size = 18.dp)
@@ -592,7 +630,7 @@ private fun QuickAccessCard(data: QuickCardData, modifier: Modifier = Modifier) 
                 )
                 Text(
                     data.subtitle,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = Palette.TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
