@@ -231,7 +231,6 @@ internal fun SymmetricChartGrid(onOpenChart: (Chart) -> Unit) {
                         Modifier
                             .fillMaxSize()
                             .padding(horizontal = 11.dp, vertical = 11.dp),
-                        verticalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -255,6 +254,7 @@ internal fun SymmetricChartGrid(onOpenChart: (Chart) -> Unit) {
                                 maxLines = 1,
                             )
                         }
+                        Spacer(Modifier.height(16.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = chart.label,
@@ -266,7 +266,7 @@ internal fun SymmetricChartGrid(onOpenChart: (Chart) -> Unit) {
                             )
                             Text(
                                 text = chart.shortSource,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(lineHeight = 15.sp),
                                 color = Palette.TextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
