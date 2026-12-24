@@ -9,20 +9,25 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.xianqi.music.player.ThemeMode
+import com.xianqi.music.ui.glass.Palette
 import com.xianqi.music.ui.glass.ThemeAccent
 import com.xianqi.music.ui.glass.XianqiGlassTheme
 
@@ -70,35 +75,279 @@ internal val XianqiPillShape = RoundedCornerShape(50)
 @Composable
 internal fun XianqiEmblem(
     modifier: Modifier = Modifier,
-    backgroundColor: Color = Color(0xff127a63),
-    waveColor: Color = Color(0xffffffff),
-    cornerRadiusFraction: Float = 0.24f,
+    backgroundColor: Color = Color(0xFF10192A),
+    waveColor: Color = Color(0xFFF8FAFC),
+    cornerRadiusFraction: Float = 0.28f,
+    accentColor: Color = Palette.Brand,
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val radius = w.coerceAtMost(h) * cornerRadiusFraction
+    val isDark = Palette.IsDark
+    val cornerPercent = (cornerRadiusFraction * 100f).toInt().coerceIn(0, 50)
+    val tileShape = RoundedCornerShape(percent = cornerPercent)
+    val shadowMod = if (!isDark) {
+        Modifier.shadow(
+            elevation = 3.dp,
+            shape = tileShape,
+            ambientColor = Color(0x380A1424),
+            spotColor = Color(0x380A1424),
+        )
+    } else {
+        Modifier
+    }
+
+    Canvas(modifier = modifier.then(shadowMod).clip(tileShape)) {
+        val d = size.minDimension
+        val ox = (size.width - d) * 0.5f
+        val oy = (size.height - d) * 0.5f
+        // Map the unified 18..90 (72x72) window from the 108x108 adaptive-icon grid.
+        fun gx(v: Float) = ox + ((v - 18f) / 72f) * d
+        fun gy(v: Float) = oy + ((v - 18f) / 72f) * d
+        fun gr(v: Float) = (v / 72f) * d
+
+        val radius = d * cornerRadiusFraction
+        val topLeftTint = lerp(backgroundColor, Color(0xFF1E2E47), 0.75f)
+        val midTint = lerp(backgroundColor, Color(0xFF10192A), 0.75f)
+        val botRightTint = lerp(backgroundColor, Color(0xFF080D16), 0.85f)
+        val labelLight = lerp(accentColor, Color.White, 0.36f)
+        val labelDeep = lerp(accentColor, Color(0xFF0A1628), 0.38f)
+        val glowColor = lerp(accentColor, Color(0xFF5EB0FF), 0.5f)
+        val center = Offset(gx(54f), gy(54f))
+
+        // Layer 1: Midnight obsidian-indigo glass backdrop + upper-left ambient bloom
         drawRoundRect(
-            color = backgroundColor,
-            size = Size(w, h),
+            brush = Brush.linearGradient(
+                colorStops = arrayOf(
+                    0f to topLeftTint,
+                    0.52f to midTint,
+                    1f to botRightTint,
+                ),
+                start = Offset(ox, oy),
+                end = Offset(ox + d, oy + d),
+            ),
+            topLeft = Offset(ox, oy),
+            size = Size(d, d),
             cornerRadius = CornerRadius(radius, radius),
         )
-        val stroke = (w.coerceAtMost(h) * 0.075f).coerceAtLeast(2f)
-        val bars = listOf(
-            Triple(0.27f, 0.44f, 0.56f),
-            Triple(0.42f, 0.27f, 0.73f),
-            Triple(0.58f, 0.36f, 0.64f),
-            Triple(0.73f, 0.45f, 0.55f),
+        drawRoundRect(
+            brush = Brush.radialGradient(
+                colors = listOf(glowColor.copy(alpha = 0.30f), Color.Transparent),
+                center = Offset(gx(34f), gy(30f)),
+                radius = gr(38f),
+            ),
+            topLeft = Offset(ox, oy),
+            size = Size(d, d),
+            cornerRadius = CornerRadius(radius, radius),
         )
-        bars.forEach { (x, y1, y2) ->
-            drawLine(
-                color = waveColor,
-                start = Offset(w * x, h * y1),
-                end = Offset(w * x, h * y2),
-                strokeWidth = stroke,
-                cap = StrokeCap.Round,
+
+        // Layer 2: Sculpted dark satin vinyl platter + microgrooves + opposing sheen arcs
+        drawCircle(
+            color = Color(0x5502060E),
+            radius = gr(26.5f),
+            center = Offset(gx(54f), gy(56f)),
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colorStops = arrayOf(
+                    0f to Color(0xFF253247),
+                    0.62f to Color(0xFF0D131E),
+                    1f to Color(0xFF161F2E),
+                ),
+                center = Offset(gx(50f), gy(49f)),
+                radius = gr(32f),
+            ),
+            radius = gr(26.5f),
+            center = center,
+        )
+        drawCircle(
+            brush = Brush.linearGradient(
+                colorStops = arrayOf(
+                    0f to Color.White.copy(alpha = 0.25f),
+                    0.5f to Color.White.copy(alpha = 0.06f),
+                    1f to Color(0xFF60A5FA).copy(alpha = 0.10f),
+                ),
+                start = Offset(gx(34f), gy(34f)),
+                end = Offset(gx(74f), gy(74f)),
+            ),
+            radius = gr(26.5f),
+            center = center,
+            style = Stroke(width = gr(0.95f).coerceAtLeast(0.75f)),
+        )
+        val grooveStroke = Stroke(width = gr(0.55f).coerceAtLeast(0.45f))
+        for (grooveR in floatArrayOf(23.6f, 19.2f, 14.8f)) {
+            drawCircle(
+                color = Color.White.copy(alpha = 0.09f),
+                radius = gr(grooveR),
+                center = center,
+                style = grooveStroke,
             )
         }
+        val sheenOuter = Stroke(width = gr(1.75f).coerceAtLeast(1.1f), cap = StrokeCap.Round)
+        val sheenInner = Stroke(width = gr(1.25f).coerceAtLeast(0.8f), cap = StrokeCap.Round)
+        drawArc(
+            color = Color(0x4DE0F2FE),
+            startAngle = -132f,
+            sweepAngle = 64f,
+            useCenter = false,
+            topLeft = Offset(center.x - gr(21.5f), center.y - gr(21.5f)),
+            size = Size(gr(43f), gr(43f)),
+            style = sheenOuter,
+        )
+        drawArc(
+            color = Color(0x4DE0F2FE),
+            startAngle = 48f,
+            sweepAngle = 64f,
+            useCenter = false,
+            topLeft = Offset(center.x - gr(21.5f), center.y - gr(21.5f)),
+            size = Size(gr(43f), gr(43f)),
+            style = sheenOuter,
+        )
+        drawArc(
+            color = Color(0x2BE0F2FE),
+            startAngle = -132f,
+            sweepAngle = 64f,
+            useCenter = false,
+            topLeft = Offset(center.x - gr(16.8f), center.y - gr(16.8f)),
+            size = Size(gr(33.6f), gr(33.6f)),
+            style = sheenInner,
+        )
+        drawArc(
+            color = Color(0x2BE0F2FE),
+            startAngle = 48f,
+            sweepAngle = 64f,
+            useCenter = false,
+            topLeft = Offset(center.x - gr(16.8f), center.y - gr(16.8f)),
+            size = Size(gr(33.6f), gr(33.6f)),
+            style = sheenInner,
+        )
+
+        // Layer 3: Luminous liquid-glass center vinyl label + spindle hole
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(accentColor.copy(alpha = 0.34f), Color.Transparent),
+                center = center,
+                radius = gr(14.5f),
+            ),
+            radius = gr(14.5f),
+            center = center,
+        )
+        drawCircle(
+            brush = Brush.linearGradient(
+                colorStops = arrayOf(
+                    0f to labelLight,
+                    0.5f to accentColor,
+                    1f to labelDeep,
+                ),
+                start = Offset(gx(45f), gy(45f)),
+                end = Offset(gx(63f), gy(63f)),
+            ),
+            radius = gr(11.2f),
+            center = center,
+        )
+        drawArc(
+            color = Color.White.copy(alpha = 0.48f),
+            startAngle = -155f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(center.x - gr(8.4f), center.y - gr(8.4f)),
+            size = Size(gr(16.8f), gr(16.8f)),
+            style = Stroke(width = gr(1.25f).coerceAtLeast(0.8f), cap = StrokeCap.Round),
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.32f),
+            radius = gr(11.2f),
+            center = center,
+            style = Stroke(width = gr(0.75f).coerceAtLeast(0.55f)),
+        )
+        drawCircle(
+            color = Color(0xFF0A101C),
+            radius = gr(3.5f),
+            center = center,
+        )
+        drawCircle(
+            color = waveColor.copy(alpha = 0.60f),
+            radius = gr(3.5f),
+            center = center,
+            style = Stroke(width = gr(0.7f).coerceAtLeast(0.55f)),
+        )
+
+        // Layer 4: Signature platinum floating tonearm / string
+        val armShadowPath = Path().apply {
+            moveTo(gx(74.8f), gy(35.6f))
+            quadraticTo(gx(76.2f), gy(46.9f), gx(73.4f), gy(53.6f))
+            lineTo(gx(67.2f), gy(62.4f))
+        }
+        drawPath(
+            path = armShadowPath,
+            color = Color(0x66050912),
+            style = Stroke(width = gr(3.0f).coerceAtLeast(1.6f), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawLine(
+            color = Color(0x66050912),
+            start = Offset(gx(67.6f), gy(61.8f)),
+            end = Offset(gx(64.6f), gy(65.9f)),
+            strokeWidth = gr(4.4f).coerceAtLeast(2.2f),
+            cap = StrokeCap.Round,
+        )
+        val pivotCenter = Offset(gx(73.8f), gy(34.2f))
+        drawCircle(
+            color = Color(0xFF233046),
+            radius = gr(4.4f),
+            center = pivotCenter,
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.34f),
+            radius = gr(4.4f),
+            center = pivotCenter,
+            style = Stroke(width = gr(0.85f).coerceAtLeast(0.6f)),
+        )
+        val armPath = Path().apply {
+            moveTo(gx(73.8f), gy(34.2f))
+            quadraticTo(gx(75.2f), gy(45.5f), gx(72.4f), gy(52.2f))
+            lineTo(gx(66.2f), gy(61.0f))
+        }
+        drawPath(
+            path = armPath,
+            brush = Brush.linearGradient(
+                colors = listOf(waveColor, lerp(waveColor, Color(0xFFC8D8F0), 1f)),
+                start = pivotCenter,
+                end = Offset(gx(66.2f), gy(61.0f)),
+            ),
+            style = Stroke(width = gr(2.3f).coerceAtLeast(1.25f), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawLine(
+            color = Color(0xFFF1F5F9),
+            start = Offset(gx(66.6f), gy(60.4f)),
+            end = Offset(gx(63.6f), gy(64.5f)),
+            strokeWidth = gr(3.9f).coerceAtLeast(2.0f),
+            cap = StrokeCap.Round,
+        )
+        drawCircle(
+            color = labelLight,
+            radius = gr(1.05f).coerceAtLeast(0.7f),
+            center = Offset(gx(63.6f), gy(64.5f)),
+        )
+        drawCircle(
+            color = waveColor,
+            radius = gr(2.0f).coerceAtLeast(1.0f),
+            center = pivotCenter,
+        )
+
+        // Outer glass inner-rim highlight (keeps squircle crisp on both dark & light themes)
+        val rimStroke = 0.85.dp.toPx()
+        val rimInset = rimStroke * 0.5f
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.28f),
+                    Color.White.copy(alpha = 0.08f),
+                ),
+                startY = oy,
+                endY = oy + d,
+            ),
+            topLeft = Offset(ox + rimInset, oy + rimInset),
+            size = Size(d - rimStroke, d - rimStroke),
+            cornerRadius = CornerRadius((radius - rimInset).coerceAtLeast(0f), (radius - rimInset).coerceAtLeast(0f)),
+            style = Stroke(width = rimStroke),
+        )
     }
 }
 

@@ -129,9 +129,8 @@ private fun OnlineDiscoverHome(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 XianqiEmblem(
-                    Modifier.size(28.dp),
-                    backgroundColor = Palette.Brand,
-                    waveColor = Palette.OnBrand,
+                    Modifier.size(32.dp),
+                    accentColor = Palette.Brand,
                     cornerRadiusFraction = 0.28f,
                 )
                 Text(
@@ -425,9 +424,8 @@ private fun LocalFallbackHome(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 XianqiEmblem(
-                    Modifier.size(28.dp),
-                    backgroundColor = Palette.Brand,
-                    waveColor = Palette.OnBrand,
+                    Modifier.size(32.dp),
+                    accentColor = Palette.Brand,
                     cornerRadiusFraction = 0.28f,
                 )
                 Text(

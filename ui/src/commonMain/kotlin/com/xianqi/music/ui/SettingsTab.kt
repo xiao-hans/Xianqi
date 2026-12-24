@@ -78,9 +78,9 @@ internal fun SettingsTab(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     XianqiEmblem(
-                        Modifier.size(46.dp),
-                        backgroundColor = Color.White.copy(alpha = 0.22f),
-                        waveColor = Color.White,
+                        Modifier.size(48.dp),
+                        accentColor = Palette.Brand,
+                        cornerRadiusFraction = 0.28f,
                     )
                     Column {
                         Text(
