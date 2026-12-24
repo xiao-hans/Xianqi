@@ -1,8 +1,24 @@
 package com.xianqi.music.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -20,10 +36,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -32,9 +50,14 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
@@ -55,6 +78,36 @@ import com.xianqi.music.ui.glass.LocalBackdrop
 import com.xianqi.music.ui.glass.LocalGlassInSampledContent
 import com.xianqi.music.ui.glass.Palette
 import com.xianqi.music.ui.glass.tactileClickable
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sign
+import kotlin.math.sin
+import kotlinx.coroutines.launch
+
+private val MoseSnapEase = CubicBezierEasing(0.20f, 0.78f, 0.26f, 1.0f)
+private val MoseSlideEase = CubicBezierEasing(0.18f, 0.84f, 0.22f, 1.0f)
+private val MoseOvershootEase = CubicBezierEasing(0.18f, 1.37f, 0.31f, 1.0f)
+private val HeartPopSpring = spring<Float>(dampingRatio = 0.48f, stiffness = 560f)
+
+private val HeartBurstAngles = FloatArray(10) { i ->
+    ((i * 36f) + if (i % 2 == 0) -7f else 7f) * (PI.toFloat() / 180f)
+}
+private val HeartBurstDistances = floatArrayOf(
+    1.00f, 0.76f, 0.94f, 0.82f, 1.04f,
+    0.78f, 0.96f, 0.84f, 1.02f, 0.74f,
+)
+private val HeartBurstRadii = floatArrayOf(
+    2.8f, 2.1f, 2.5f, 2.0f, 2.9f,
+    2.2f, 2.6f, 2.1f, 2.7f, 2.0f,
+)
+private val HeartBurstColors = listOf(
+    Color(0xFFFF4D6D),
+    Color(0xFFFF8FA3),
+    Color(0xFFFF5C77),
+    Color(0xFFFFB3C1),
+    Color(0xFFFF6B81),
+)
 
 private enum class NowPlayingView(
     val label: String,
@@ -135,14 +188,17 @@ internal fun WidePlayerDock(
                     )
                 }
                 if (currentTrack != null && state.online.current?.source?.builtIn != false) {
-                    GlassCircleButton(
-                        icon = if (isFav) XIcon.HeartFilled else XIcon.HeartOutline,
-                        contentDescription = if (isFav) "取消收藏" else "收藏",
-                        tint = if (isFav) XianqiHeartRed else Palette.TextSecondary,
-                        size = 36.dp,
-                        iconSize = 18.dp,
-                        onClick = { toggleLike(state, actions, currentTrack, isFav) },
-                    )
+                    key(currentTrack.id) {
+                        AnimatedHeartButton(
+                            liked = isFav,
+                            onClick = { toggleLike(state, actions, currentTrack, isFav) },
+                            size = 36.dp,
+                            iconSize = 18.dp,
+                            activeTint = XianqiHeartRed,
+                            inactiveTint = Palette.TextSecondary,
+                            contentDescription = if (isFav) "取消收藏" else "收藏",
+                        )
+                    }
                 }
             }
 
@@ -209,7 +265,7 @@ internal fun WidePlayerDock(
                 ) {
                     Text(
                         timestamp(displayPosMs),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = Palette.TextSecondary,
                     )
                     LiquidProgressSlider(
@@ -230,7 +286,7 @@ internal fun WidePlayerDock(
                     )
                     Text(
                         timestamp(state.durationMs),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = Palette.TextSecondary,
                     )
                 }
@@ -297,12 +353,52 @@ internal fun CompactMiniPlayer(
 ) {
     val song = state.entries.getOrNull(state.index) ?: return
     val currentTrack = state.online.track ?: state.currentTrackId?.let { state.library.track(it) }
-    val progress =
+    val isPlaying = state.playRequested && state.stage == Stage.Playing
+    val targetProgress =
         if (state.durationMs > 0) {
             (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
         } else {
             0f
         }
+    val progress by animateFloatAsState(
+        targetValue = targetProgress,
+        animationSpec = tween(durationMillis = 180, easing = LinearEasing),
+        label = "miniProgress",
+    )
+    val discAngle = remember { Animatable(0f) }
+    LaunchedEffect(isPlaying) {
+        if (isPlaying) {
+            while (true) {
+                val target = discAngle.value + 360f
+                discAngle.animateTo(
+                    targetValue = target,
+                    animationSpec = tween(durationMillis = 22_000, easing = LinearEasing),
+                )
+                discAngle.snapTo(discAngle.value % 360f)
+            }
+        }
+    }
+    var shimmerPhase by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isPlaying) {
+        if (isPlaying) {
+            val phase = Animatable(0f)
+            while (true) {
+                phase.snapTo(0f)
+                phase.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 2200, easing = LinearEasing),
+                ) {
+                    shimmerPhase = value
+                }
+            }
+        } else {
+            shimmerPhase = 0f
+        }
+    }
+    val brandColor = Palette.Brand
+    val trackBgColor = Palette.TextSecondary.copy(alpha = 0.16f)
+    val glowHighlight = lerp(brandColor, Color.White, 0.48f)
+    val innerRimColor = Color.White.copy(alpha = if (Palette.IsDark) 0.24f else 0.56f)
 
     GlassSurface(
         shape = CapsuleShape,
@@ -314,31 +410,72 @@ internal fun CompactMiniPlayer(
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
-                .height(58.dp)
+                .height(60.dp)
                 .tactileClickable(pressedScale = 0.98f, haptic = true, onClick = onExpand),
     ) {
         Box(Modifier.fillMaxSize()) {
-            Box(
+            // Bottom soft shimmering progress bar
+            Canvas(
                 Modifier
-                    .align(Alignment.BottomStart)
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
                     .padding(horizontal = 24.dp)
-                    .fillMaxWidth(progress)
-                    .height(2.dp)
-                    .clip(CapsuleShape)
-                    .background(Palette.Brand),
-            )
-            Row(
-                Modifier.fillMaxSize().padding(start = 8.dp, end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .height(2.5.dp)
+                    .clip(CapsuleShape),
             ) {
-                TrackArtwork(
-                    trackId = currentTrack?.id ?: 0L,
-                    title = currentTrack?.let(::displayTitle) ?: song.title,
-                    bitmap = state.online.cover ?: currentTrack?.takeIf { it.id >= 0 }?.let { coverBitmap(it.id) },
-                    modifier = Modifier.size(42.dp),
-                    cornerRadius = 21.dp,
-                )
+                drawRect(color = trackBgColor)
+                val fillW = size.width * progress.coerceIn(0f, 1f)
+                if (fillW > 0.5f) {
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(brandColor.copy(alpha = 0.72f), brandColor),
+                            startX = 0f,
+                            endX = fillW,
+                        ),
+                        size = Size(fillW, size.height),
+                    )
+                    if (isPlaying && fillW > 12f) {
+                        val bandW = (size.width * 0.28f).coerceAtLeast(28f)
+                        val center = -bandW * 0.5f + (fillW + bandW) * shimmerPhase
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    glowHighlight.copy(alpha = 0.85f),
+                                    Color.Transparent,
+                                ),
+                                startX = center - bandW * 0.5f,
+                                endX = center + bandW * 0.5f,
+                            ),
+                            size = Size(fillW, size.height),
+                        )
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxSize().padding(start = 9.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    Modifier.size(42.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TrackArtwork(
+                        trackId = currentTrack?.id ?: 0L,
+                        title = currentTrack?.let(::displayTitle) ?: song.title,
+                        bitmap = state.online.cover ?: currentTrack?.takeIf { it.id >= 0 }?.let { coverBitmap(it.id) },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { rotationZ = discAngle.value },
+                        cornerRadius = 21.dp,
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .border(0.75.dp, innerRimColor, CircleShape),
+                    )
+                }
                 Column(Modifier.weight(1f)) {
                     Text(
                         currentTrack?.let(::displayTitle) ?: song.title,
@@ -348,19 +485,38 @@ internal fun CompactMiniPlayer(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        "${currentTrack?.artist?.ifBlank { "本地音频" } ?: state.online.playingSource ?: "本地音频"} · ${timestamp(state.positionMs)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Palette.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            currentTrack?.artist?.ifBlank { "本地音频" } ?: state.online.playingSource ?: "本地音频",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Palette.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Text(
+                            "·",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Palette.TextSecondary.copy(alpha = 0.72f),
+                            maxLines = 1,
+                        )
+                        Text(
+                            timestamp(state.positionMs),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = Palette.TextSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
                 LiquidGlassButton(
                     onClick = actions::toggle,
                     shape = CircleShape,
                     tint = Palette.Brand,
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier.size(40.dp),
                 ) {
                     XianqiIcon(
                         if (state.playRequested) XIcon.Pause else XIcon.Play,
@@ -373,7 +529,7 @@ internal fun CompactMiniPlayer(
                     icon = XIcon.QueueList,
                     contentDescription = "播放队列",
                     tint = Palette.TextSecondary,
-                    size = 38.dp,
+                    size = 40.dp,
                     iconSize = 19.dp,
                     onClick = onOpenQueue,
                 )
@@ -486,23 +642,54 @@ internal fun NowPlayingScreen(
                         liquid = true,
                         modifier = Modifier.align(Alignment.Center),
                     ) {
-                        Row(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            NowPlayingView.entries.forEach { mode ->
-                                val selected = viewMode == mode
-                                Box(
-                                    Modifier
-                                        .clip(CapsuleShape)
-                                        .background(if (selected) Color.White.copy(alpha = 0.24f) else Color.Transparent)
-                                        .tactileClickable(pressedScale = 0.94f, haptic = true) {
-                                            viewMode = mode
-                                        }.padding(horizontal = 14.dp, vertical = 6.dp),
-                                ) {
-                                    Text(
-                                        if (!isWide && mode == NowPlayingView.Vinyl && showCover) "封面" else mode.label,
-                                        color = if (selected) fg else fgMuted,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        val tabWidth = 56.dp
+                        val tabGap = 2.dp
+                        val tabHeight = 30.dp
+                        val density = LocalDensity.current
+                        val stepPx = with(density) { (tabWidth + tabGap).toPx() }
+                        val indicatorIndex by animateFloatAsState(
+                            targetValue = viewMode.ordinal.toFloat(),
+                            animationSpec = tween(durationMillis = 280, easing = MoseSlideEase),
+                            label = "viewPillIndicator",
+                        )
+                        Box(Modifier.padding(3.dp)) {
+                            // Smooth sliding translucent selection pill
+                            Box(
+                                Modifier
+                                    .width(tabWidth)
+                                    .height(tabHeight)
+                                    .graphicsLayer { translationX = indicatorIndex * stepPx }
+                                    .clip(CapsuleShape)
+                                    .background(Color.White.copy(alpha = 0.22f))
+                                    .border(0.75.dp, Color.White.copy(alpha = 0.26f), CapsuleShape),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(tabGap)) {
+                                NowPlayingView.entries.forEach { mode ->
+                                    val selected = viewMode == mode
+                                    val labelColor by animateColorAsState(
+                                        targetValue = if (selected) fg else fgMuted,
+                                        animationSpec = tween(durationMillis = 200, easing = MoseSnapEase),
+                                        label = "pillTextColor",
                                     )
+                                    Box(
+                                        Modifier
+                                            .width(tabWidth)
+                                            .height(tabHeight)
+                                            .clip(CapsuleShape)
+                                            .tactileClickable(pressedScale = 0.94f, haptic = true) {
+                                                viewMode = mode
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            if (!isWide && mode == NowPlayingView.Vinyl && showCover) "封面" else mode.label,
+                                            color = labelColor,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -546,7 +733,7 @@ internal fun NowPlayingScreen(
                                         title = currentTrack?.let(::displayTitle) ?: song?.title.orEmpty(),
                                         bitmap = state.online.cover ?: currentTrack?.takeIf { it.id >= 0 }?.let { coverBitmap(it.id) },
                                         isPlaying = isPlaying,
-                                        modifier = Modifier.size(320.dp),
+                                        modifier = Modifier.size(320.dp).trackSwipe(state, actions),
                                     )
                                 }
 
@@ -562,13 +749,18 @@ internal fun NowPlayingScreen(
                                 }
 
                                 NowPlayingView.Details -> {
-                                    TrackDetailsCard(
-                                        track = currentTrack,
-                                        library = state.library,
-                                        state = state,
-                                        fg = fg,
-                                        fgMuted = fgMuted,
-                                    )
+                                    Box(
+                                        Modifier.fillMaxWidth().trackSwipe(state, actions),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        TrackDetailsCard(
+                                            track = currentTrack,
+                                            library = state.library,
+                                            state = state,
+                                            fg = fg,
+                                            fgMuted = fgMuted,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -608,66 +800,98 @@ internal fun NowPlayingScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         if (viewMode == NowPlayingView.Lyrics) {
+                            val headerSubtitle =
+                                listOfNotNull(
+                                    currentTrack?.artist?.ifBlank { "未知艺人" } ?: state.online.playingSource,
+                                    state.online.current?.source?.label,
+                                ).joinToString(" · ").ifBlank { "本地音频" }
                             // Centered minimal header above immersive lyrics
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable { viewMode = NowPlayingView.Vinyl }
-                                    .padding(vertical = 10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Text(
-                                    activeTitle,
-                                    color = fg,
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    listOfNotNull(
-                                        currentTrack?.artist?.ifBlank { "未知艺人" } ?: state.online.playingSource,
-                                        state.online.current?.source?.label,
-                                    ).joinToString(" · ").ifBlank { "本地音频" },
-                                    color = fgMuted,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                            AnimatedContent(
+                                targetState = Triple(currentTrack?.id ?: song?.id, activeTitle, headerSubtitle),
+                                transitionSpec = {
+                                    (fadeIn(tween(260, easing = MoseSlideEase)) +
+                                        slideInVertically(tween(280, easing = MoseSlideEase)) { it / 4 }) togetherWith
+                                        (fadeOut(tween(150, easing = MoseSnapEase)) +
+                                            slideOutVertically(tween(180, easing = MoseSnapEase)) { -it / 6 })
+                                },
+                                label = "lyricsHeaderTrack",
+                            ) { (_, titleText, subtitleText) ->
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable { viewMode = NowPlayingView.Vinyl }
+                                        .padding(vertical = 10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        titleText,
+                                        color = fg,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        subtitleText,
+                                        color = fgMuted,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
 
                         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                             when (viewMode) {
                                 NowPlayingView.Vinyl -> {
-                                    val artwork =
+                                    val artworkContainer =
                                         Modifier
                                             .fillMaxWidth(0.84f)
                                             .sizeIn(maxWidth = 304.dp, maxHeight = 304.dp)
                                             .aspectRatio(1f)
+                                            .trackSwipe(state, actions)
                                             .clickable(
                                                 onClickLabel = if (showCover) "切换到黑胶" else "查看专辑封面",
                                             ) { showCover = !showCover }
-                                            .trackSwipe(state, actions)
-                                    if (showCover) {
-                                        TrackArtwork(
-                                            trackId = currentTrack?.id ?: 0L,
-                                            title = activeTitle,
-                                            bitmap = activeBitmap,
-                                            modifier = artwork.shadow(24.dp, RoundedCornerShape(22.dp)),
-                                            cornerRadius = 22.dp,
-                                        )
-                                    } else {
-                                        RotatingVinylDisc(
-                                            trackId = currentTrack?.id ?: 0L,
-                                            title = activeTitle,
-                                            bitmap = activeBitmap,
-                                            isPlaying = isPlaying,
-                                            modifier = artwork,
-                                        )
+                                    Box(artworkContainer, contentAlignment = Alignment.Center) {
+                                        AnimatedContent(
+                                            targetState = showCover,
+                                            transitionSpec = {
+                                                ((fadeIn(tween(260, easing = MoseSnapEase)) +
+                                                    scaleIn(
+                                                        initialScale = 0.90f,
+                                                        animationSpec = tween(320, easing = MoseOvershootEase),
+                                                    )) togetherWith
+                                                    (fadeOut(tween(180, easing = MoseSnapEase)) +
+                                                        scaleOut(
+                                                            targetScale = 0.92f,
+                                                            animationSpec = tween(220, easing = MoseSnapEase),
+                                                        ))) using SizeTransform(clip = false)
+                                            },
+                                            label = "coverVinylSwitch",
+                                        ) { coverMode ->
+                                            if (coverMode) {
+                                                TrackArtwork(
+                                                    trackId = currentTrack?.id ?: 0L,
+                                                    title = activeTitle,
+                                                    bitmap = activeBitmap,
+                                                    modifier = Modifier.fillMaxSize().shadow(24.dp, RoundedCornerShape(22.dp)),
+                                                    cornerRadius = 22.dp,
+                                                )
+                                            } else {
+                                                RotatingVinylDisc(
+                                                    trackId = currentTrack?.id ?: 0L,
+                                                    title = activeTitle,
+                                                    bitmap = activeBitmap,
+                                                    isPlaying = isPlaying,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
@@ -736,25 +960,179 @@ internal fun NowPlayingScreen(
 private fun Modifier.trackSwipe(
     state: LibraryState,
     actions: LibraryActions,
-): Modifier =
-    pointerInput(state.entries.getOrNull(state.index)?.id, state.index, state.entries.size, actions) {
-        if (state.entries.size < 2) return@pointerInput
-        val threshold = 48.dp.toPx()
-        var distance = 0f
-        detectVerticalDragGestures(
-            onDragStart = { distance = 0f },
-            onVerticalDrag = { _, dy -> distance += dy },
-            onDragEnd = {
-                val target =
-                    when {
-                        distance < -threshold -> state.index + 1
-                        distance > threshold -> state.index - 1
-                        else -> return@detectVerticalDragGestures
-                    }
-                if (target in state.entries.indices) actions.selectQueue(target)
-            },
-        )
+): Modifier = composed {
+    val dragOffset = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val currentIndex by rememberUpdatedState(state.index)
+    val entryCount by rememberUpdatedState(state.entries.size)
+    val currentActions by rememberUpdatedState(actions)
+    val currentId = state.entries.getOrNull(state.index)?.id
+    val maxOffsetPx = with(LocalDensity.current) { 72.dp.toPx() }
+    val settleSpring = remember { spring<Float>(dampingRatio = 0.72f, stiffness = 480f) }
+
+    LaunchedEffect(currentId, state.entries.size) {
+        if (state.entries.size < 2) {
+            dragOffset.snapTo(0f)
+        } else {
+            dragOffset.animateTo(0f, settleSpring)
+        }
     }
+
+    this
+        .graphicsLayer {
+            val offset = dragOffset.value
+            val progress = if (maxOffsetPx > 0f) (abs(offset) / maxOffsetPx).coerceIn(0f, 1f) else 0f
+            translationY = offset
+            val s = 1f - 0.045f * progress
+            scaleX = s
+            scaleY = s
+            alpha = 1f - 0.12f * progress
+        }
+        .pointerInput(currentId, state.entries.size) {
+            if (state.entries.size < 2) return@pointerInput
+            val threshold = 48.dp.toPx()
+            var rawDistance = 0f
+            detectVerticalDragGestures(
+                onDragStart = { rawDistance = 0f },
+                onVerticalDrag = { _, dy ->
+                    rawDistance += dy
+                    val canMoveInDir =
+                        (rawDistance < 0f && currentIndex < entryCount - 1) ||
+                            (rawDistance > 0f && currentIndex > 0)
+                    val mag = abs(rawDistance)
+                    val resistance = if (canMoveInDir) maxOffsetPx * 1.35f else maxOffsetPx * 2.8f
+                    val cap = if (canMoveInDir) maxOffsetPx else maxOffsetPx * 0.42f
+                    val damped = rawDistance.sign * (cap * mag) / (mag + resistance)
+                    scope.launch { dragOffset.snapTo(damped) }
+                },
+                onDragCancel = {
+                    rawDistance = 0f
+                    scope.launch { dragOffset.animateTo(0f, settleSpring) }
+                },
+                onDragEnd = {
+                    val distance = rawDistance
+                    rawDistance = 0f
+                    val target =
+                        when {
+                            distance < -threshold -> currentIndex + 1
+                            distance > threshold -> currentIndex - 1
+                            else -> -1
+                        }
+                    if (target in 0 until entryCount) {
+                        currentActions.selectQueue(target)
+                    }
+                    scope.launch { dragOffset.animateTo(0f, settleSpring) }
+                },
+            )
+        }
+}
+
+/** Like button with squash-spring pop and a 10-particle burst that stops drawing once settled. */
+@Composable
+internal fun AnimatedHeartButton(
+    liked: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 36.dp,
+    iconSize: Dp = 18.dp,
+    activeTint: Color = XianqiHeartRed,
+    inactiveTint: Color = Palette.TextSecondary,
+    contentDescription: String = if (liked) "取消收藏" else "收藏",
+    interactive: Boolean = true,
+) {
+    val heartScale = remember { Animatable(1f) }
+    val burstProgress = remember { Animatable(1f) }
+    var burstActive by remember { mutableStateOf(false) }
+    var prevLiked by remember { mutableStateOf(liked) }
+    val tint by animateColorAsState(
+        targetValue = if (liked) activeTint else inactiveTint,
+        animationSpec = tween(durationMillis = 180, easing = MoseSnapEase),
+        label = "heartTint",
+    )
+
+    LaunchedEffect(liked) {
+        if (liked == prevLiked) return@LaunchedEffect
+        val becameLiked = liked && !prevLiked
+        prevLiked = liked
+        if (becameLiked) {
+            burstActive = true
+            burstProgress.snapTo(0f)
+            val burstJob = launch {
+                try {
+                    burstProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 560, easing = MoseSlideEase),
+                    )
+                } finally {
+                    burstActive = false
+                }
+            }
+            heartScale.animateTo(0.80f, tween(durationMillis = 75, easing = MoseSnapEase))
+            heartScale.animateTo(1.18f, tween(durationMillis = 115, easing = MoseSlideEase))
+            heartScale.animateTo(1.0f, HeartPopSpring)
+            burstJob.join()
+        } else {
+            heartScale.animateTo(0.86f, tween(durationMillis = 75, easing = MoseSnapEase))
+            heartScale.animateTo(1.0f, spring(dampingRatio = 0.78f, stiffness = 520f))
+        }
+    }
+
+    val boxModifier =
+        modifier
+            .size(size)
+            .then(
+                if (interactive) {
+                    Modifier
+                        .semantics { this.contentDescription = contentDescription }
+                        .tactileClickable(pressedScale = 0.92f, haptic = true, role = Role.Button, onClick = onClick)
+                } else {
+                    Modifier
+                },
+            )
+
+    Box(modifier = boxModifier, contentAlignment = Alignment.Center) {
+        if (burstActive) {
+            Canvas(Modifier.matchParentSize()) {
+                val t = burstProgress.value.coerceIn(0f, 1f)
+                if (t < 0.999f) {
+                    val ease = 1f - (1f - t) * (1f - t)
+                    val maxRadius = (size.toPx() * 0.62f).coerceAtLeast(18.dp.toPx()).coerceAtMost(26.dp.toPx())
+                    val alpha = (1f - t * t).coerceIn(0f, 1f) * 0.92f
+                    val center = Offset(this.size.width / 2f, this.size.height / 2f)
+                    for (i in HeartBurstAngles.indices) {
+                        val angle = HeartBurstAngles[i]
+                        val dist = maxRadius * HeartBurstDistances[i] * (0.28f + 0.72f * ease)
+                        val r = HeartBurstRadii[i].dp.toPx() * (1f - 0.55f * t)
+                        if (r > 0.3f) {
+                            drawCircle(
+                                color = HeartBurstColors[i % HeartBurstColors.size].copy(alpha = alpha),
+                                radius = r,
+                                center = Offset(
+                                    center.x + cos(angle) * dist,
+                                    center.y + sin(angle) * dist,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Box(
+            Modifier.graphicsLayer {
+                scaleX = heartScale.value
+                scaleY = heartScale.value
+            },
+            contentAlignment = Alignment.Center,
+        ) {
+            XianqiIcon(
+                icon = if (liked) XIcon.HeartFilled else XIcon.HeartOutline,
+                color = tint,
+                size = iconSize,
+                contentDescription = if (interactive) null else contentDescription,
+            )
+        }
+    }
+}
 
 private fun toggleLike(state: LibraryState, actions: LibraryActions, track: Track, liked: Boolean) {
     val song = state.online.current
@@ -786,33 +1164,46 @@ private fun NowPlayingControlsBlock(
     onOpenQueue: () -> Unit,
 ) {
     if (showHeaderBlock) {
-        Column(
-            Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                songTitle,
-                color = fg,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-            )
-            Text(
-                listOfNotNull(
-                    currentTrack?.artist?.ifBlank { "未知艺人" } ?: state.online.playingSource,
-                    state.online.current?.source?.label ?: currentTrack?.album?.takeIf { it.isNotBlank() },
-                ).joinToString(" · ").ifBlank { "请先从曲库选择音频" },
-                color = fgMuted,
-                style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-            )
+        val subtitle =
+            listOfNotNull(
+                currentTrack?.artist?.ifBlank { "未知艺人" } ?: state.online.playingSource,
+                state.online.current?.source?.label ?: currentTrack?.album?.takeIf { it.isNotBlank() },
+            ).joinToString(" · ").ifBlank { "请先从曲库选择音频" }
+        AnimatedContent(
+            targetState = Triple(currentTrack?.id ?: 0L, songTitle, subtitle),
+            transitionSpec = {
+                (fadeIn(tween(260, easing = MoseSlideEase)) +
+                    slideInVertically(tween(280, easing = MoseSlideEase)) { it / 4 }) togetherWith
+                    (fadeOut(tween(150, easing = MoseSnapEase)) +
+                        slideOutVertically(tween(180, easing = MoseSnapEase)) { -it / 6 })
+            },
+            label = "controlsHeaderTrack",
+        ) { (_, titleText, subtitleText) ->
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    titleText,
+                    color = fg,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                )
+                Text(
+                    subtitleText,
+                    color = fgMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                )
+            }
         }
     }
     when (state.stage) {
@@ -880,28 +1271,53 @@ private fun NowPlayingControlsBlock(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (currentTrack != null && state.online.current?.source?.builtIn != false) {
-            PlayerShortcut(
-                if (isFav) XIcon.HeartFilled else XIcon.HeartOutline,
-                if (isFav) "已收藏" else "收藏",
-                if (isFav) Color(0xFFFF8AA0) else fg.copy(alpha = 0.90f),
-                Modifier.weight(1f),
-            ) { toggleLike(state, actions, currentTrack, isFav) }
+            val likeAction = { toggleLike(state, actions, currentTrack, isFav) }
+            val likeTint = if (isFav) Color(0xFFFF8AA0) else fg.copy(alpha = 0.90f)
+            Column(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .tactileClickable(role = Role.Button, onClick = likeAction),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+            ) {
+                key(currentTrack.id) {
+                    AnimatedHeartButton(
+                        liked = isFav,
+                        onClick = likeAction,
+                        size = 24.dp,
+                        iconSize = 21.dp,
+                        activeTint = Color(0xFFFF8AA0),
+                        inactiveTint = fg.copy(alpha = 0.90f),
+                        contentDescription = if (isFav) "已收藏" else "收藏",
+                        interactive = false,
+                    )
+                }
+                Text(
+                    if (isFav) "已收藏" else "收藏",
+                    color = likeTint,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             PlayerShortcut(XIcon.AddToPlaylist, "歌单", fg.copy(alpha = 0.90f), Modifier.weight(1f)) {
                 val song = state.online.current
                 if (song != null && actions is OnlineActions) actions.choosePlaylist(song)
                 else onOpenAddToPlaylist(currentTrack)
             }
         }
-        PlayerShortcut(XIcon.Equalizer, "音效", fg.copy(alpha = 0.90f), Modifier.weight(1f), onOpenEffects)
+        PlayerShortcut(XIcon.Equalizer, "音效", fg.copy(alpha = 0.90f), Modifier.weight(1f), onClick = onOpenEffects)
         val timerActive = state.sleepTimer.option != SleepTimerOption.Off
         PlayerShortcut(
             XIcon.Timer,
             if (timerActive) sleepTimerBadge(state.sleepTimer) else "定时",
             if (timerActive) fg else fg.copy(alpha = 0.90f),
             Modifier.weight(1f),
-            onOpenSleepTimer,
+            tabularLabel = timerActive,
+            onClick = onOpenSleepTimer,
         )
-        PlayerShortcut(XIcon.QueueList, "队列", fg.copy(alpha = 0.90f), Modifier.weight(1f), onOpenQueue)
+        PlayerShortcut(XIcon.QueueList, "队列", fg.copy(alpha = 0.90f), Modifier.weight(1f), onClick = onOpenQueue)
     }
 
     LiquidProgressSlider(
@@ -915,8 +1331,16 @@ private fun NowPlayingControlsBlock(
         onSeekCommit = onSeekCommit,
     )
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(timestamp(displayPosMs), color = fgMuted, style = MaterialTheme.typography.labelSmall)
-        Text(timestamp(state.durationMs), color = fgMuted, style = MaterialTheme.typography.labelSmall)
+        Text(
+            timestamp(displayPosMs),
+            color = fgMuted,
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+        )
+        Text(
+            timestamp(state.durationMs),
+            color = fgMuted,
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+        )
     }
 
     Spacer(Modifier.height(14.dp))
@@ -986,6 +1410,7 @@ private fun PlayerShortcut(
     label: String,
     tint: Color,
     modifier: Modifier,
+    tabularLabel: Boolean = false,
     onClick: () -> Unit,
 ) {
     Column(
@@ -994,7 +1419,17 @@ private fun PlayerShortcut(
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
     ) {
         XianqiIcon(icon, color = tint, size = 21.dp)
-        Text(label, color = tint, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            label,
+            color = tint,
+            style = if (tabularLabel) {
+                MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+            } else {
+                MaterialTheme.typography.labelSmall
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1073,16 +1508,36 @@ private fun LyricsStage(
                 ) {
                     itemsIndexed(parsed.lines, key = { i, line -> "$i-${line.timeMs}" }) { i, line ->
                         val isActive = i == activeIdx
+                        val hasFocus = parsed.isSynced && activeIdx >= 0
+                        val distanceNorm = if (hasFocus) (abs(i - activeIdx).toFloat() / 4f).coerceIn(0f, 1f) else 0f
+                        val falloff = 1f - (1f - distanceNorm) * (1f - distanceNorm)
+                        val targetScale = if (hasFocus) 1.0f - 0.10f * falloff else 0.96f
+                        val targetAlpha = if (hasFocus) 1.0f - 0.74f * falloff else 0.84f
+                        val lineScale by animateFloatAsState(
+                            targetValue = targetScale,
+                            animationSpec = tween(durationMillis = 280, easing = MoseSlideEase),
+                            label = "lyricScale",
+                        )
+                        val lineAlpha by animateFloatAsState(
+                            targetValue = targetAlpha,
+                            animationSpec = tween(durationMillis = 280, easing = MoseSlideEase),
+                            label = "lyricAlpha",
+                        )
                         Text(
                             line.text,
-                            color = if (isActive) fg else fgMuted.copy(alpha = 0.48f),
-                            fontSize = if (isActive) 22.sp else 16.sp,
-                            lineHeight = if (isActive) 30.sp else 23.sp,
+                            color = if (isActive) fg else fgMuted,
+                            fontSize = if (isActive) 22.sp else 17.sp,
+                            lineHeight = if (isActive) 30.sp else 24.sp,
                             fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
                             textAlign = TextAlign.Center,
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
+                                    .graphicsLayer {
+                                        scaleX = lineScale
+                                        scaleY = lineScale
+                                        alpha = lineAlpha
+                                    }
                                     .clip(RoundedCornerShape(14.dp))
                                     .tactileClickable(enabled = parsed.isSynced, pressedScale = 0.97f, haptic = true) {
                                         actions.seek((line.timeMs - parsed.offsetMs - track.lyricsOffsetMs).coerceAtLeast(0L))
@@ -1099,11 +1554,15 @@ private fun LyricsStage(
                 ) {
                     if (parsed.isSynced) {
                         DarkGlassPill(onClick = { actions.edit(UpdateLyricsOffset(track.id, track.lyricsOffsetMs - 500L)) }) {
-                            Text("-0.5s", color = fg, style = MaterialTheme.typography.labelSmall)
+                            Text("-0.5s", color = fg, style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"))
                         }
-                        Text("偏移 ${track.lyricsOffsetMs / 1000.0}s", color = fgMuted, style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            "偏移 ${track.lyricsOffsetMs / 1000.0}s",
+                            color = fgMuted,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        )
                         DarkGlassPill(onClick = { actions.edit(UpdateLyricsOffset(track.id, track.lyricsOffsetMs + 500L)) }) {
-                            Text("+0.5s", color = fg, style = MaterialTheme.typography.labelSmall)
+                            Text("+0.5s", color = fg, style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"))
                         }
                     }
                     DarkGlassPill(onClick = { actions.importLyrics(track.id) }) {
@@ -1141,9 +1600,9 @@ private fun TrackDetailsCard(
             DetailRow("艺人", track.artist.ifBlank { "未知艺人" }, fg, fgMuted)
             DetailRow("专辑", track.album.ifBlank { "未填写" }, fg, fgMuted)
             DetailRow(if (track.id < 0) "音源" else "文件", track.filename, fg, fgMuted)
-            DetailRow("时长", timestamp(state.durationMs), fg, fgMuted)
-            if (track.id >= 0) DetailRow("已播", "${track.playCount} 次", fg, fgMuted)
-            DetailRow("音效", "${state.settings.eqPreset.label} · ${formatSpeed(state.settings.playbackSpeed)}", fg, fgMuted)
+            DetailRow("时长", timestamp(state.durationMs), fg, fgMuted, tabular = true)
+            if (track.id >= 0) DetailRow("已播", "${track.playCount} 次", fg, fgMuted, tabular = true)
+            DetailRow("音效", "${state.settings.eqPreset.label} · ${formatSpeed(state.settings.playbackSpeed)}", fg, fgMuted, tabular = true)
             if (track.id >= 0) DetailRow("歌单", if (containedIn.isEmpty()) "未加入歌单" else containedIn.joinToString("、") { it.name }, fg, fgMuted)
         }
     }
@@ -1155,11 +1614,22 @@ private fun DetailRow(
     value: String,
     fg: Color,
     fgMuted: Color,
+    tabular: Boolean = false,
 ) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, color = fgMuted, style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.width(12.dp))
-        Text(value, color = fg, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            value,
+            color = fg,
+            style = if (tabular) {
+                MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+            } else {
+                MaterialTheme.typography.bodySmall
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
