@@ -1,6 +1,13 @@
 package com.xianqi.music.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,15 +28,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.xianqi.music.library.Library
 import com.xianqi.music.library.Playlist
 import com.xianqi.music.library.Track
 import com.xianqi.music.player.*
+import com.xianqi.music.ui.glass.CapsuleShape
 import com.xianqi.music.ui.glass.GlassActionButton
 import com.xianqi.music.ui.glass.GlassChip
 import com.xianqi.music.ui.glass.GlassCircleButton
+import com.xianqi.music.ui.glass.GlassMotion
 import com.xianqi.music.ui.glass.GlassTextField
 import com.xianqi.music.ui.glass.LiquidGlassButton
 import com.xianqi.music.ui.glass.LiquidModalContainer
@@ -52,7 +63,7 @@ internal fun QueueBottomSheet(
         ) {
             Text(
                 "播放队列 (${state.entries.size})",
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.Bold,
                 color = Palette.TextPrimary,
                 modifier = Modifier.weight(1f),
@@ -100,12 +111,16 @@ internal fun QueueBottomSheet(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (active) {
-                            PlayingEqualizerBars(isPlaying = state.playRequested && state.stage == Stage.Playing, color = Palette.Brand)
+                            Box(Modifier.widthIn(min = 22.dp), contentAlignment = Alignment.Center) {
+                                PlayingEqualizerBars(isPlaying = state.playRequested && state.stage == Stage.Playing, color = Palette.Brand)
+                            }
                         } else {
                             Text(
                                 (index + 1).toString().padStart(2, '0'),
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                 color = Palette.TextSecondary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.widthIn(min = 22.dp),
                             )
                         }
                         Text(
@@ -212,7 +227,19 @@ internal fun AudioEffectsBottomSheet(
             Modifier.fillMaxWidth().heightIn(max = 310.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("播放倍速", style = MaterialTheme.typography.titleSmall, color = Palette.Brand)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("播放倍速", style = MaterialTheme.typography.titleSmall, color = Palette.Brand)
+                Text(
+                    formatSpeed(settings.playbackSpeed),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.SemiBold,
+                    color = Palette.TextSecondary,
+                )
+            }
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -266,7 +293,12 @@ internal fun AudioEffectsBottomSheet(
                     val db = bands.getOrElse(idx) { 0 }
                     val frac = ((db + 12f) / 24f).coerceIn(0f, 1f)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(label, style = MaterialTheme.typography.labelSmall, color = Palette.TextSecondary, modifier = Modifier.width(44.dp))
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = Palette.TextSecondary,
+                            modifier = Modifier.width(44.dp),
+                        )
                         LiquidProgressSlider(
                             fraction = frac,
                             enabled = true,
@@ -276,7 +308,13 @@ internal fun AudioEffectsBottomSheet(
                             onSeekCommit = { f -> actions.setCustomEqBand(idx, (f * 24f - 12f).toInt()) },
                             modifier = Modifier.weight(1f),
                         )
-                        Text("${if (db > 0) "+" else ""}${db}dB", style = MaterialTheme.typography.labelSmall, color = Palette.TextPrimary, modifier = Modifier.width(42.dp))
+                        Text(
+                            "${if (db > 0) "+" else ""}${db}dB",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = Palette.TextPrimary,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.width(44.dp),
+                        )
                     }
                 }
             }
@@ -284,7 +322,13 @@ internal fun AudioEffectsBottomSheet(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("低音增强", style = MaterialTheme.typography.titleSmall, color = Palette.Brand)
-                    Text("${settings.bassBoostStrength / 10}%", style = MaterialTheme.typography.labelMedium, color = Palette.TextSecondary)
+                    Text(
+                        "${settings.bassBoostStrength / 10}%",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = Palette.TextSecondary,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.widthIn(min = 44.dp),
+                    )
                 }
                 LiquidProgressSlider(
                     fraction = (settings.bassBoostStrength / 1000f).coerceIn(0f, 1f),
@@ -310,39 +354,217 @@ internal fun SleepTimerBottomSheet(
     onSelect: (SleepTimerOption) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isDark = Palette.IsDark
+    val isActive = current.option != SleepTimerOption.Off
+    val gridRows = remember {
+        SleepTimerOption.entries
+            .filter { it != SleepTimerOption.Off }
+            .sortedBy { if (it == SleepTimerOption.EndOfTrack) 1 else 0 }
+            .chunked(2)
+    }
+
     LiquidModalContainer(onDismiss = onDismiss, maxWidth = 420.dp) {
-        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("定时关闭", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Palette.TextPrimary, modifier = Modifier.weight(1f))
-            if (current.option != SleepTimerOption.Off) {
-                Text(sleepTimerBadge(current), style = MaterialTheme.typography.labelMedium, color = Palette.Brand)
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            XianqiIcon(
+                XIcon.Timer,
+                color = if (isActive) Palette.Brand else Palette.TextSecondary,
+                size = 19.dp,
+            )
+            Text(
+                "定时关闭",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = Palette.TextPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                Modifier
+                    .clip(CapsuleShape)
+                    .background(if (isActive) Palette.AccentSoft else Palette.SearchBg)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = if (isActive) "运行中" else "未开启",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isActive) Palette.Brand else Palette.TextSecondary,
+                )
             }
         }
-        HorizontalDivider(color = Palette.Divider)
-        Column(Modifier.padding(top = 4.dp)) {
-            SleepTimerOption.entries.forEach { option ->
-                val selected = current.option == option
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (selected) Palette.AccentSoft else Color.Transparent)
-                        .tactileClickable(pressedScale = 0.98f, haptic = true) {
-                            onSelect(option)
-                            onDismiss()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        option.label,
-                        modifier = Modifier.weight(1f),
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                        color = if (selected) Palette.Brand else Palette.TextPrimary,
-                    )
-                    if (selected) {
-                        XianqiIcon(XIcon.Check, color = Palette.Brand, size = 18.dp)
+
+        // Large tabular countdown status display inspired by Mose Time Roller.
+        val readoutShape = RoundedCornerShape(18.dp)
+        val readoutBg by animateColorAsState(
+            targetValue = when {
+                isActive -> Palette.AccentSoft
+                isDark -> Color.White.copy(alpha = 0.05f)
+                else -> Palette.SearchBg.copy(alpha = 0.80f)
+            },
+            animationSpec = GlassMotion.ColorTween,
+            label = "timerReadoutBg",
+        )
+        val readoutBorder by animateColorAsState(
+            targetValue = if (isActive) {
+                Palette.Brand.copy(alpha = if (isDark) 0.45f else 0.30f)
+            } else {
+                Palette.CardBorder
+            },
+            animationSpec = GlassMotion.ColorTween,
+            label = "timerReadoutBorder",
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(readoutShape)
+                .background(readoutBg)
+                .border(1.dp, readoutBorder, readoutShape)
+                .padding(horizontal = 16.dp, vertical = 18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            AnimatedContent(
+                targetState = current.option,
+                transitionSpec = {
+                    fadeIn(tween(180, easing = GlassMotion.FluidEase)) togetherWith
+                        fadeOut(tween(140, easing = GlassMotion.ExitEase))
+                },
+                label = "sleepTimerReadout",
+            ) { option ->
+                val primaryText = when (option) {
+                    SleepTimerOption.Off -> "00:00"
+                    SleepTimerOption.EndOfTrack -> "播完即停"
+                    else -> {
+                        val ms = if (option == current.option) current.remainingMs ?: option.durationMs else option.durationMs
+                        formatCountdown(ms ?: 0L)
                     }
                 }
+                val secondaryText = when (option) {
+                    SleepTimerOption.Off -> "选择时长后自动暂停播放"
+                    SleepTimerOption.EndOfTrack -> "当前曲目结束后自动暂停"
+                    else -> "已设定 ${option.label} · 到期自动暂停"
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = primaryText,
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontSize = if (option == SleepTimerOption.EndOfTrack) 26.sp else 38.sp,
+                            lineHeight = if (option == SleepTimerOption.EndOfTrack) 32.sp else 44.sp,
+                            letterSpacing = if (option == SleepTimerOption.EndOfTrack) 0.5.sp else 1.2.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        fontWeight = FontWeight.Bold,
+                        color = if (option == SleepTimerOption.Off) Palette.TextSecondary.copy(alpha = 0.72f) else Palette.Brand,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = secondaryText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = Palette.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // 2-column tactile capsule grid preserving every SleepTimerOption entry.
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            gridRows.forEach { row ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    row.forEach { option ->
+                        SleepTimerCapsule(
+                            option = option,
+                            selected = current.option == option,
+                            onClick = {
+                                onSelect(option)
+                                onDismiss()
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+            SleepTimerCapsule(
+                option = SleepTimerOption.Off,
+                selected = current.option == SleepTimerOption.Off,
+                onClick = {
+                    onSelect(SleepTimerOption.Off)
+                    onDismiss()
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SleepTimerCapsule(
+    option: SleepTimerOption,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = Palette.IsDark
+    val fill by animateColorAsState(
+        targetValue = when {
+            selected -> Palette.AccentSoft
+            isDark -> Color.White.copy(alpha = 0.06f)
+            else -> Palette.SearchBg.copy(alpha = 0.85f)
+        },
+        animationSpec = GlassMotion.ColorTween,
+        label = "timerPillFill",
+    )
+    val border by animateColorAsState(
+        targetValue = if (selected) Palette.Brand else Palette.CardBorder,
+        animationSpec = GlassMotion.ColorTween,
+        label = "timerPillBorder",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) Palette.Brand else Palette.TextPrimary,
+        animationSpec = GlassMotion.ColorTween,
+        label = "timerPillText",
+    )
+
+    Row(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(CapsuleShape)
+            .background(fill)
+            .border(if (selected) 1.25.dp else 0.75.dp, border, CapsuleShape)
+            .tactileClickable(pressedScale = 0.96f, haptic = true, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = option.label,
+            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (selected) {
+            Spacer(Modifier.width(6.dp))
+            Box(
+                Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(Palette.Brand),
+                contentAlignment = Alignment.Center,
+            ) {
+                XianqiIcon(XIcon.Check, color = Palette.OnBrand, size = 11.dp)
             }
         }
     }
@@ -378,7 +600,7 @@ internal fun AddToPlaylistBottomSheet(
                         PlaylistCoverArt(playlist, library, coverBitmap, Modifier.size(42.dp), cornerRadius = 10.dp)
                         Column(Modifier.weight(1f)) {
                             Text(playlist.name, fontWeight = FontWeight.Medium, color = Palette.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${playlist.items.size} 首", style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
+                            Text("${playlist.items.size} 首", style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"), color = Palette.TextSecondary)
                         }
                         XianqiIcon(XIcon.Plus, color = Palette.Brand, size = 18.dp)
                     }

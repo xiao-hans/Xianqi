@@ -1,6 +1,7 @@
 package com.xianqi.music.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,6 +20,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.xianqi.music.library.Library
@@ -181,7 +183,7 @@ internal fun LibraryMainTab(
                     val ids = displayed.map { it.id }
                     LazyColumn(
                         Modifier.weight(1f).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(9.dp),
                         contentPadding = PaddingValues(bottom = botPad + if (multiSelect && selectedIds.isNotEmpty()) 64.dp else 0.dp),
                     ) {
                         itemsIndexed(displayed, key = { _, t -> t.id }) { index, track ->
@@ -223,7 +225,7 @@ internal fun LibraryMainTab(
                         ) {
                             Text(
                                 "已选 ${selectedIds.size} 首",
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                                 fontWeight = FontWeight.SemiBold,
                                 color = Palette.Brand,
                                 modifier = Modifier.weight(1f),
@@ -265,7 +267,7 @@ internal fun LibraryMainTab(
                     }
                     LazyColumn(
                         Modifier.weight(1f).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(9.dp),
                         contentPadding = PaddingValues(bottom = botPad),
                     ) {
                         itemsIndexed(favs, key = { _, t -> "fav-${t.id}" }) { idx, track ->
@@ -370,13 +372,13 @@ internal fun LibraryMainTab(
                 } else {
                     LazyColumn(
                         Modifier.weight(1f).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(9.dp),
                         contentPadding = PaddingValues(bottom = botPad),
                     ) {
                         item(key = "recent-h") {
                             Text(
                                 "最近播放 (${recent.size})",
-                                style = MaterialTheme.typography.titleSmall,
+                                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                                 fontWeight = FontWeight.Bold,
                                 color = Palette.TextPrimary,
                                 modifier = Modifier.padding(vertical = 4.dp),
@@ -441,21 +443,22 @@ private fun GroupCardRow(
     onClick: () -> Unit,
     onPlay: () -> Unit,
 ) {
+    // Concentric radii: outer 20dp, padding 10dp -> artwork 10dp.
     GlassSurface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         liquid = false,
-        elevation = 3.dp,
+        elevation = 2.dp,
         modifier = Modifier.fillMaxWidth().tactileClickable(pressedScale = 0.98f, haptic = true, onClick = onClick),
     ) {
         Row(
-            Modifier.padding(12.dp),
+            Modifier.padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            TrackArtwork(seed, title, bitmap, Modifier.size(52.dp), cornerRadius = 12.dp)
-            Column(Modifier.weight(1f)) {
+            TrackArtwork(seed, title, bitmap, Modifier.size(52.dp), cornerRadius = 10.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, fontWeight = FontWeight.SemiBold, color = Palette.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"), color = Palette.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             GlassCircleButton(
                 icon = XIcon.Play,
@@ -492,7 +495,7 @@ private fun GroupDetailList(
             GlassChip(text = "返回", onClick = onBack)
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Palette.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = Palette.TextSecondary)
+                Text(subtitle, style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = Palette.TextSecondary)
             }
             if (actions != null) {
                 GlassActionButton(text = "播放", height = 36.dp, onClick = { actions.playTracks(ids, 0) })
@@ -500,7 +503,7 @@ private fun GroupDetailList(
         }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
             contentPadding = PaddingValues(bottom = bottomPadding),
         ) {
             itemsIndexed(tracks, key = { _, t -> "grp-${t.id}" }) { idx, track ->
@@ -545,7 +548,7 @@ internal fun PlaylistsMainTab(
         ) {
             Text(
                 "自建歌单 (${playlists.size})",
-                style = MaterialTheme.typography.headlineSmall,
+                style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.Bold,
                 color = Palette.TextPrimary,
                 modifier = Modifier.weight(1f),
@@ -586,7 +589,7 @@ internal fun PlaylistsMainTab(
                                             library = library,
                                             coverBitmap = coverBitmap,
                                             modifier = Modifier.fillMaxWidth().aspectRatio(1f),
-                                            cornerRadius = 14.dp,
+                                            cornerRadius = 10.dp,
                                             showPlayBadge = true,
                                         )
                                         Text(
@@ -599,7 +602,7 @@ internal fun PlaylistsMainTab(
                                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                             Text(
                                                 "${playlist.items.size} 首",
-                                                style = MaterialTheme.typography.labelSmall,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                                 color = Palette.TextSecondary,
                                                 modifier = Modifier.weight(1f),
                                             )
@@ -657,16 +660,24 @@ internal fun PlaylistDetailView(
     val endPad = contentPadding.calculateEndPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
 
     Column(Modifier.fillMaxSize().padding(start = startPad, end = endPad, top = topPad)) {
+        val headerShape = RoundedCornerShape(24.dp)
         Box(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
+                .clip(headerShape)
                 .background(Brush.linearGradient(listOf(leadStyle.primary, leadStyle.secondary)))
-                .padding(18.dp),
+                .border(
+                    width = 0.75.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.04f)),
+                    ),
+                    shape = headerShape,
+                )
+                .padding(14.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    PlaylistCoverArt(playlist, library, coverBitmap, Modifier.size(84.dp), cornerRadius = 16.dp)
+                    PlaylistCoverArt(playlist, library, coverBitmap, Modifier.size(84.dp), cornerRadius = 10.dp)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             playlist.name,
@@ -679,7 +690,7 @@ internal fun PlaylistDetailView(
                         Text(
                             "${playlist.items.size} 首曲目",
                             color = Color.White.copy(alpha = 0.85f),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         )
                     }
                 }
@@ -717,40 +728,67 @@ internal fun PlaylistDetailView(
             val allTrackIds = playlist.items.map { it.trackId }
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
                 contentPadding = PaddingValues(bottom = botPad),
             ) {
                 itemsIndexed(playlist.items, key = { _, item -> item.id }) { index, item ->
                     val track = library.track(item.trackId)
                     val isCurrent = track?.id == currentTrackId && currentTrackId != null
+                    val rowShape = RoundedCornerShape(18.dp)
                     GlassSurface(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = rowShape,
                         fill = if (isCurrent) Palette.AccentSoft else Palette.CardBg,
                         liquid = false,
-                        elevation = 2.dp,
+                        elevation = if (isCurrent) 4.dp else 2.dp,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(
+                                if (isCurrent) {
+                                    Modifier.border(
+                                        width = 1.dp,
+                                        color = Palette.Brand.copy(alpha = if (Palette.IsDark) 0.42f else 0.28f),
+                                        shape = rowShape,
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .tactileClickable(enabled = actions != null && track != null, pressedScale = 0.985f, haptic = true) {
                                 actions?.playTracks(allTrackIds, index)
                             },
                     ) {
                         Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            if (isCurrent) {
-                                PlayingEqualizerBars(isPlaying = isPlayingNow, color = Palette.Brand, modifier = Modifier.size(18.dp))
-                            } else {
+                            Text(
+                                text = (index + 1).toString().padStart(2, '0'),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isCurrent) Palette.Brand else Palette.TextSecondary.copy(alpha = 0.72f),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.width(22.dp),
+                            )
+                            Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
                                 TrackArtwork(
                                     track?.id ?: item.trackId,
                                     track?.let(::displayTitle) ?: "?",
                                     track?.let { coverBitmap(it.id) },
-                                    Modifier.size(44.dp),
-                                    cornerRadius = 10.dp,
+                                    Modifier.fillMaxSize(),
+                                    cornerRadius = 9.dp,
+                                    showMonogram = !isCurrent,
                                 )
+                                if (isCurrent) {
+                                    Box(
+                                        Modifier.fillMaxSize().clip(RoundedCornerShape(9.dp)).background(Color.Black.copy(alpha = 0.46f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        PlayingEqualizerBars(isPlaying = isPlayingNow, color = Color.White, modifier = Modifier.size(16.dp))
+                                    }
+                                }
                             }
-                            Column(Modifier.weight(1f)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     track?.let(::displayTitle) ?: "已移除曲目",
                                     maxLines = 1,
@@ -759,13 +797,7 @@ internal fun PlaylistDetailView(
                                     color = if (isCurrent) Palette.Brand else Palette.TextPrimary,
                                 )
                                 if (track != null) {
-                                    Text(
-                                        trackSubtitle(track),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Palette.TextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    TrackMetaDurationRow(track = track, isMissing = false)
                                 }
                             }
                             if (actions != null) {
@@ -812,6 +844,45 @@ internal fun PlaylistDetailView(
 }
 
 @Composable
+private fun TrackMetaDurationRow(track: Track, isMissing: Boolean) {
+    val metaText = buildList {
+        if (track.artist.isNotBlank()) add(track.artist)
+        if (track.album.isNotBlank()) add(track.album)
+        if (isEmpty()) add(track.filename)
+    }.joinToString(" · ")
+    val durationText = if (track.durationMs > 0) timestamp(track.durationMs) else null
+    val metaColor = if (isMissing) Palette.Danger else Palette.TextSecondary
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            text = if (isMissing) "$metaText · 无法读取" else metaText,
+            style = MaterialTheme.typography.bodySmall,
+            color = metaColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (durationText != null) {
+            Text(
+                text = "·",
+                style = MaterialTheme.typography.bodySmall,
+                color = metaColor.copy(alpha = 0.65f),
+                maxLines = 1,
+            )
+            Text(
+                text = durationText,
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = metaColor.copy(alpha = 0.85f),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
 internal fun RichTrackRow(
     track: Track,
     index: Int,
@@ -827,19 +898,32 @@ internal fun RichTrackRow(
     onClick: () -> Unit,
     onOpenMenu: () -> Unit,
 ) {
+    // Concentric radii: outer 18dp, vertical padding 9dp -> artwork 9dp.
+    val rowShape = RoundedCornerShape(18.dp)
     GlassSurface(
-        shape = RoundedCornerShape(18.dp),
+        shape = rowShape,
         fill = if (isCurrent) Palette.AccentSoft else Palette.CardBg,
         liquid = false,
-        elevation = 3.dp,
+        elevation = if (isCurrent) 4.dp else 2.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (isCurrent) {
+                    Modifier.border(
+                        width = 1.dp,
+                        color = Palette.Brand.copy(alpha = if (Palette.IsDark) 0.42f else 0.28f),
+                        shape = rowShape,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .tactileClickable(enabled = actions != null, pressedScale = 0.985f, haptic = true, onClick = onClick),
     ) {
         Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (multiSelect) {
                 Box(
@@ -851,6 +935,15 @@ internal fun RichTrackRow(
                 ) {
                     if (checked) XianqiIcon(XIcon.Check, color = Palette.OnBrand, size = 13.dp)
                 }
+            } else {
+                Text(
+                    text = (index + 1).toString().padStart(2, '0'),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isCurrent) Palette.Brand else Palette.TextSecondary.copy(alpha = 0.72f),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.width(22.dp),
+                )
             }
             Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
                 TrackArtwork(
@@ -858,19 +951,19 @@ internal fun RichTrackRow(
                     displayTitle(track),
                     coverBitmap,
                     Modifier.fillMaxSize(),
-                    cornerRadius = 11.dp,
+                    cornerRadius = 9.dp,
                     showMonogram = !isCurrent,
                 )
                 if (isCurrent) {
                     Box(
-                        Modifier.fillMaxSize().clip(RoundedCornerShape(11.dp)).background(Color.Black.copy(alpha = 0.45f)),
+                        Modifier.fillMaxSize().clip(RoundedCornerShape(9.dp)).background(Color.Black.copy(alpha = 0.46f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         PlayingEqualizerBars(isPlaying = isPlaying, color = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
             }
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     displayTitle(track),
                     maxLines = 1,
@@ -878,52 +971,52 @@ internal fun RichTrackRow(
                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
                     color = if (isCurrent) Palette.Brand else Palette.TextPrimary,
                 )
-                Text(
-                    if (isMissing) "${trackSubtitle(track)} · 无法读取" else trackSubtitle(track),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isMissing) Palette.Danger else Palette.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                TrackMetaDurationRow(track = track, isMissing = isMissing)
             }
             if (trailingBadge != null) {
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(Palette.SearchBg)
+                        .background(if (isCurrent) Palette.CardBg.copy(alpha = 0.72f) else Palette.SearchBg)
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                 ) {
-                    Text(trailingBadge, style = MaterialTheme.typography.labelSmall, color = Palette.TextSecondary)
+                    Text(
+                        trailingBadge,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = if (isCurrent) Palette.Brand else Palette.TextSecondary,
+                    )
                 }
             }
             if (actions != null && !multiSelect) {
-                Box(
-                    Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .tactileClickable(pressedScale = 0.85f, haptic = true) { actions.edit(ToggleFavorite(track.id)) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    XianqiIcon(
-                        if (isFavorite) XIcon.HeartFilled else XIcon.HeartOutline,
-                        color = if (isFavorite) XianqiHeartRed else Palette.TextSecondary,
-                        size = 19.dp,
-                        contentDescription = if (isFavorite) "取消收藏" else "收藏",
-                    )
-                }
-                Box(
-                    Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .tactileClickable(pressedScale = 0.85f, haptic = true, onClick = onOpenMenu),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    XianqiIcon(
-                        XIcon.MoreVert,
-                        color = Palette.TextSecondary,
-                        size = 19.dp,
-                        contentDescription = "更多操作",
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .tactileClickable(pressedScale = 0.85f, haptic = true) { actions.edit(ToggleFavorite(track.id)) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        XianqiIcon(
+                            if (isFavorite) XIcon.HeartFilled else XIcon.HeartOutline,
+                            color = if (isFavorite) XianqiHeartRed else Palette.TextSecondary,
+                            size = 19.dp,
+                            contentDescription = if (isFavorite) "取消收藏" else "收藏",
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .tactileClickable(pressedScale = 0.85f, haptic = true, onClick = onOpenMenu),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        XianqiIcon(
+                            XIcon.MoreVert,
+                            color = Palette.TextSecondary,
+                            size = 19.dp,
+                            contentDescription = "更多操作",
+                        )
+                    }
                 }
             }
         }
