@@ -1,7 +1,6 @@
 package com.xianqi.music.ui
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -32,9 +31,8 @@ import androidx.compose.ui.unit.sp
 import com.xianqi.music.library.Library
 import com.xianqi.music.library.Playlist
 import com.xianqi.music.library.Track
+import com.xianqi.music.ui.glass.GlassMotion
 import kotlin.math.abs
-
-private val MoseSnapEase = CubicBezierEasing(0.20f, 0.78f, 0.26f, 1.0f)
 
 /** Precomputed uneven concentric LP microgroove radii (fraction of minDimension). */
 private val VinylGrooveRadii = floatArrayOf(
@@ -235,7 +233,7 @@ internal fun RotatingVinylDisc(
     }
     val tonearmAngle by animateFloatAsState(
         targetValue = if (isPlaying) 14f else -8f,
-        animationSpec = tween(durationMillis = 420, easing = MoseSnapEase),
+        animationSpec = tween(durationMillis = 420, easing = GlassMotion.MoseSnapEase),
         label = "tonearm",
     )
     val style = coverStyleFor(trackId, title)

@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -70,6 +69,7 @@ import com.xianqi.music.player.SleepTimerOption
 import com.xianqi.music.player.Stage
 import com.xianqi.music.ui.glass.CapsuleShape
 import com.xianqi.music.ui.glass.GlassCircleButton
+import com.xianqi.music.ui.glass.GlassMotion
 import com.xianqi.music.ui.glass.GlassSurface
 import com.xianqi.music.ui.glass.GlassVariant
 import com.xianqi.music.ui.glass.LiquidGlassButton
@@ -84,11 +84,6 @@ import kotlin.math.cos
 import kotlin.math.sign
 import kotlin.math.sin
 import kotlinx.coroutines.launch
-
-private val MoseSnapEase = CubicBezierEasing(0.20f, 0.78f, 0.26f, 1.0f)
-private val MoseSlideEase = CubicBezierEasing(0.18f, 0.84f, 0.22f, 1.0f)
-private val MoseOvershootEase = CubicBezierEasing(0.18f, 1.37f, 0.31f, 1.0f)
-private val HeartPopSpring = spring<Float>(dampingRatio = 0.48f, stiffness = 560f)
 
 private val HeartBurstAngles = FloatArray(10) { i ->
     ((i * 36f) + if (i % 2 == 0) -7f else 7f) * (PI.toFloat() / 180f)
@@ -649,7 +644,7 @@ internal fun NowPlayingScreen(
                         val stepPx = with(density) { (tabWidth + tabGap).toPx() }
                         val indicatorIndex by animateFloatAsState(
                             targetValue = viewMode.ordinal.toFloat(),
-                            animationSpec = tween(durationMillis = 280, easing = MoseSlideEase),
+                            animationSpec = tween(durationMillis = 280, easing = GlassMotion.MoseSlideEase),
                             label = "viewPillIndicator",
                         )
                         Box(Modifier.padding(3.dp)) {
@@ -668,7 +663,7 @@ internal fun NowPlayingScreen(
                                     val selected = viewMode == mode
                                     val labelColor by animateColorAsState(
                                         targetValue = if (selected) fg else fgMuted,
-                                        animationSpec = tween(durationMillis = 200, easing = MoseSnapEase),
+                                        animationSpec = tween(durationMillis = 200, easing = GlassMotion.MoseSnapEase),
                                         label = "pillTextColor",
                                     )
                                     Box(
@@ -809,10 +804,10 @@ internal fun NowPlayingScreen(
                             AnimatedContent(
                                 targetState = Triple(currentTrack?.id ?: song?.id, activeTitle, headerSubtitle),
                                 transitionSpec = {
-                                    (fadeIn(tween(260, easing = MoseSlideEase)) +
-                                        slideInVertically(tween(280, easing = MoseSlideEase)) { it / 4 }) togetherWith
-                                        (fadeOut(tween(150, easing = MoseSnapEase)) +
-                                            slideOutVertically(tween(180, easing = MoseSnapEase)) { -it / 6 })
+                                    (fadeIn(tween(260, easing = GlassMotion.MoseSlideEase)) +
+                                        slideInVertically(tween(280, easing = GlassMotion.MoseSlideEase)) { it / 4 }) togetherWith
+                                        (fadeOut(tween(150, easing = GlassMotion.MoseSnapEase)) +
+                                            slideOutVertically(tween(180, easing = GlassMotion.MoseSnapEase)) { -it / 6 })
                                 },
                                 label = "lyricsHeaderTrack",
                             ) { (_, titleText, subtitleText) ->
@@ -861,15 +856,15 @@ internal fun NowPlayingScreen(
                                         AnimatedContent(
                                             targetState = showCover,
                                             transitionSpec = {
-                                                ((fadeIn(tween(260, easing = MoseSnapEase)) +
+                                                ((fadeIn(tween(260, easing = GlassMotion.MoseSnapEase)) +
                                                     scaleIn(
                                                         initialScale = 0.90f,
-                                                        animationSpec = tween(320, easing = MoseOvershootEase),
+                                                        animationSpec = tween(320, easing = GlassMotion.MoseOvershootEase),
                                                     )) togetherWith
-                                                    (fadeOut(tween(180, easing = MoseSnapEase)) +
+                                                    (fadeOut(tween(180, easing = GlassMotion.MoseSnapEase)) +
                                                         scaleOut(
                                                             targetScale = 0.92f,
-                                                            animationSpec = tween(220, easing = MoseSnapEase),
+                                                            animationSpec = tween(220, easing = GlassMotion.MoseSnapEase),
                                                         ))) using SizeTransform(clip = false)
                                             },
                                             label = "coverVinylSwitch",
@@ -1046,7 +1041,7 @@ internal fun AnimatedHeartButton(
     var prevLiked by remember { mutableStateOf(liked) }
     val tint by animateColorAsState(
         targetValue = if (liked) activeTint else inactiveTint,
-        animationSpec = tween(durationMillis = 180, easing = MoseSnapEase),
+        animationSpec = tween(durationMillis = 180, easing = GlassMotion.MoseSnapEase),
         label = "heartTint",
     )
 
@@ -1061,18 +1056,18 @@ internal fun AnimatedHeartButton(
                 try {
                     burstProgress.animateTo(
                         targetValue = 1f,
-                        animationSpec = tween(durationMillis = 560, easing = MoseSlideEase),
+                        animationSpec = tween(durationMillis = 560, easing = GlassMotion.MoseSlideEase),
                     )
                 } finally {
                     burstActive = false
                 }
             }
-            heartScale.animateTo(0.80f, tween(durationMillis = 75, easing = MoseSnapEase))
-            heartScale.animateTo(1.18f, tween(durationMillis = 115, easing = MoseSlideEase))
-            heartScale.animateTo(1.0f, HeartPopSpring)
+            heartScale.animateTo(0.80f, tween(durationMillis = 75, easing = GlassMotion.MoseSnapEase))
+            heartScale.animateTo(1.18f, tween(durationMillis = 115, easing = GlassMotion.MoseSlideEase))
+            heartScale.animateTo(1.0f, GlassMotion.HeartPopSpring)
             burstJob.join()
         } else {
-            heartScale.animateTo(0.86f, tween(durationMillis = 75, easing = MoseSnapEase))
+            heartScale.animateTo(0.86f, tween(durationMillis = 75, easing = GlassMotion.MoseSnapEase))
             heartScale.animateTo(1.0f, spring(dampingRatio = 0.78f, stiffness = 520f))
         }
     }
@@ -1172,10 +1167,10 @@ private fun NowPlayingControlsBlock(
         AnimatedContent(
             targetState = Triple(currentTrack?.id ?: 0L, songTitle, subtitle),
             transitionSpec = {
-                (fadeIn(tween(260, easing = MoseSlideEase)) +
-                    slideInVertically(tween(280, easing = MoseSlideEase)) { it / 4 }) togetherWith
-                    (fadeOut(tween(150, easing = MoseSnapEase)) +
-                        slideOutVertically(tween(180, easing = MoseSnapEase)) { -it / 6 })
+                (fadeIn(tween(260, easing = GlassMotion.MoseSlideEase)) +
+                    slideInVertically(tween(280, easing = GlassMotion.MoseSlideEase)) { it / 4 }) togetherWith
+                    (fadeOut(tween(150, easing = GlassMotion.MoseSnapEase)) +
+                        slideOutVertically(tween(180, easing = GlassMotion.MoseSnapEase)) { -it / 6 })
             },
             label = "controlsHeaderTrack",
         ) { (_, titleText, subtitleText) ->
@@ -1515,12 +1510,12 @@ private fun LyricsStage(
                         val targetAlpha = if (hasFocus) 1.0f - 0.74f * falloff else 0.84f
                         val lineScale by animateFloatAsState(
                             targetValue = targetScale,
-                            animationSpec = tween(durationMillis = 280, easing = MoseSlideEase),
+                            animationSpec = tween(durationMillis = 280, easing = GlassMotion.MoseSlideEase),
                             label = "lyricScale",
                         )
                         val lineAlpha by animateFloatAsState(
                             targetValue = targetAlpha,
-                            animationSpec = tween(durationMillis = 280, easing = MoseSlideEase),
+                            animationSpec = tween(durationMillis = 280, easing = GlassMotion.MoseSlideEase),
                             label = "lyricAlpha",
                         )
                         Text(
