@@ -1,10 +1,12 @@
 import { ArkUIViewController, Compose } from 'compose';
 import nativeHost from 'libentry.so';
+import { catalogHost } from '../player/CatalogHost';
 
 @Entry
 @Component
 struct Index {
-  private controller: ArkUIViewController = nativeHost.createController();
+  private controller: ArkUIViewController = nativeHost.createController(
+    (command: string, ticket: string, value: string) => catalogHost.send(command, ticket, value));
 
   build() {
     Stack() {

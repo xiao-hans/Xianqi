@@ -13,6 +13,7 @@ kotlin {
     iosSimulatorArm64()
 
     sourceSets {
+        commonMain.dependencies { implementation(libs.coroutines) }
         commonTest.dependencies { implementation(libs.kotlin.test) }
     }
 }

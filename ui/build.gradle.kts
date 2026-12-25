@@ -31,6 +31,7 @@ kotlin {
             implementation(libs.compose.ui)
             implementation(libs.compose.material3)
             implementation(libs.coroutines)
+            implementation(libs.serialization.json)
         }
         ohosArm64Main.dependencies { api(libs.compose.export) }
         androidMain.dependencies { implementation(libs.activity) }
@@ -48,4 +49,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_compiler_config.conf"))
 }

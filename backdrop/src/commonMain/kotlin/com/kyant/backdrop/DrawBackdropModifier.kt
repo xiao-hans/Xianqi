@@ -22,6 +22,7 @@ import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.ObserverModifierNode
+import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.node.observeReads
 import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
@@ -29,6 +30,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import com.kyant.backdrop.backdrops.LayerBackdrop
+import com.kyant.backdrop.backdrops.emptyBackdrop
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.highlight.HighlightElement
 import com.kyant.backdrop.internal.ShapeProvider
@@ -41,6 +43,7 @@ import com.kyant.backdrop.shadow.ShadowElement
 private val DefaultHighlight = { Highlight.Default }
 private val DefaultShadow = { Shadow.Default }
 private val DefaultOnDrawBackdrop: DrawScope.(DrawScope.() -> Unit) -> Unit = { it() }
+private val NoopBackdropRef = emptyBackdrop()
 
 fun Modifier.drawPlainBackdrop(
     backdrop: Backdrop,
@@ -172,8 +175,21 @@ private class DrawBackdropElement(
     }
 
     override fun update(node: DrawBackdropNode) {
+        val effectsChanged = node.backdrop != backdrop ||
+                node.shapeProvider.shapeBlock != shapeProvider.shapeBlock ||
+                node.effects != effects ||
+                node.onDrawBackdrop != onDrawBackdrop
+        val drawChanged = effectsChanged ||
+                node.layerBlock != layerBlock ||
+                node.exportedBackdrop != exportedBackdrop ||
+                node.onDrawBehind != onDrawBehind ||
+                node.onDrawSurface != onDrawSurface ||
+                node.onDrawFront != onDrawFront
+
         node.backdrop = backdrop
-        node.shapeProvider = shapeProvider
+        if (node.shapeProvider.shapeBlock != shapeProvider.shapeBlock) {
+            node.shapeProvider = shapeProvider
+        }
         node.effects = effects
         node.layerBlock = layerBlock
         if (node.exportedBackdrop != exportedBackdrop) {
@@ -184,7 +200,12 @@ private class DrawBackdropElement(
         node.onDrawBackdrop = onDrawBackdrop
         node.onDrawSurface = onDrawSurface
         node.onDrawFront = onDrawFront
-        node.invalidateDrawCache()
+        node.syncCoordinatesAfterUpdate()
+        if (effectsChanged) {
+            node.invalidateDrawCache()
+        } else if (drawChanged) {
+            node.invalidateDraw()
+        }
     }
 
     override fun InspectorInfo.inspectableProperties() {
@@ -205,7 +226,7 @@ private class DrawBackdropElement(
         if (other !is DrawBackdropElement) return false
 
         if (backdrop != other.backdrop) return false
-        if (shapeProvider != other.shapeProvider) return false
+        if (shapeProvider.shapeBlock != other.shapeProvider.shapeBlock) return false
         if (effects != other.effects) return false
         if (layerBlock != other.layerBlock) return false
         if (exportedBackdrop != other.exportedBackdrop) return false
@@ -219,7 +240,7 @@ private class DrawBackdropElement(
 
     override fun hashCode(): Int {
         var result = backdrop.hashCode()
-        result = 31 * result + shapeProvider.hashCode()
+        result = 31 * result + shapeProvider.shapeBlock.hashCode()
         result = 31 * result + effects.hashCode()
         result = 31 * result + (layerBlock?.hashCode() ?: 0)
         result = 31 * result + (exportedBackdrop?.hashCode() ?: 0)
@@ -258,8 +279,12 @@ private class DrawBackdropNode(
     }
 
     private var layoutCoordinates: LayoutCoordinates? by mutableStateOf(null, neverEqualPolicy())
+    private var cachedCoordinates: LayoutCoordinates? = null
 
     private var padding by mutableFloatStateOf(0f)
+
+    private fun isNoopBackdrop(): Boolean =
+        backdrop === NoopBackdropRef && onDrawBackdrop === DefaultOnDrawBackdrop
 
     private val recordBackdropBlock: (DrawScope.() -> Unit) = {
         val canvas = drawContext.canvas
@@ -283,8 +308,11 @@ private class DrawBackdropNode(
     }
 
     private val drawBackdropLayer: DrawScope.() -> Unit = {
-        val layer = graphicsLayer
-        if (layer != null) {
+        if (!isNoopBackdrop()) {
+            val layer = graphicsLayer ?: requireGraphicsContext().createGraphicsLayer().also {
+                graphicsLayer = it
+                it.renderEffect = effectScope.renderEffect
+            }
             val padding = padding
 
             recordLayer(
@@ -337,6 +365,7 @@ private class DrawBackdropNode(
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         if (coordinates.isAttached) {
+            cachedCoordinates = coordinates
             if (backdrop.isCoordinatesDependent) {
                 layoutCoordinates = coordinates
             } else {
@@ -345,6 +374,20 @@ private class DrawBackdropNode(
                 }
             }
             exportedBackdrop?.layerCoordinates = coordinates
+        }
+    }
+
+    fun syncCoordinatesAfterUpdate() {
+        val coords = cachedCoordinates?.takeIf { it.isAttached }
+        if (backdrop.isCoordinatesDependent) {
+            if (layoutCoordinates != coords) {
+                layoutCoordinates = coords
+            }
+        } else if (layoutCoordinates != null) {
+            layoutCoordinates = null
+        }
+        if (exportedBackdrop != null && coords != null) {
+            exportedBackdrop?.layerCoordinates = coords
         }
     }
 
@@ -361,6 +404,14 @@ private class DrawBackdropNode(
     }
 
     private fun updateEffects() {
+        if (isNoopBackdrop()) {
+            graphicsLayer?.renderEffect = null
+            padding = 0f
+            return
+        }
+        if (graphicsLayer == null && isAttached) {
+            graphicsLayer = requireGraphicsContext().createGraphicsLayer()
+        }
         if (!isRenderEffectSupported()) return
 
         effectScope.apply(effects)
@@ -369,8 +420,10 @@ private class DrawBackdropNode(
     }
 
     override fun onAttach() {
-        val graphicsContext = requireGraphicsContext()
-        graphicsLayer = graphicsContext.createGraphicsLayer()
+        if (!isNoopBackdrop()) {
+            val graphicsContext = requireGraphicsContext()
+            graphicsLayer = graphicsContext.createGraphicsLayer()
+        }
 
         observeEffects()
     }
@@ -383,6 +436,7 @@ private class DrawBackdropNode(
         }
 
         effectScope.reset()
+        cachedCoordinates = null
         layoutCoordinates = null
         exportedBackdrop?.layerCoordinates = null
     }

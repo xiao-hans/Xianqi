@@ -209,13 +209,9 @@ internal fun SettingsTab(
         }
 
         if (onlineActions != null) {
-            SettingsCard(title = "在线音源与服务器扩展") {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatusPill("网易云音乐 · 内置可用", Palette.TextPrimary, Palette.SearchBg, Modifier.weight(1f))
-                    StatusPill("Audius · 内置可用", Palette.TextPrimary, Palette.SearchBg, Modifier.weight(1f))
-                }
+            SettingsCard(title = "综合搜索") {
                 Text(
-                    "无需部署服务器即可使用聚合搜索、榜单、推荐与播放。如需接入自建接口，可展开下方扩展配置。",
+                    "一起搜索已导入的曲目和在线歌曲。只查设备曲库时，选择「本地」。",
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.TextSecondary,
                 )
@@ -260,7 +256,7 @@ internal fun SettingsTab(
                     Text(hint, style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         GlassActionButton(
-                            text = "用该源去搜索",
+                            text = "加入综合搜索",
                             height = 36.dp,
                             onClick = {
                                 if (state.online.source.builtIn) onlineActions.configure(activeCustom)
@@ -268,7 +264,7 @@ internal fun SettingsTab(
                             },
                         )
                         GlassChip(
-                            text = "恢复内置聚合",
+                            text = "停用扩展",
                             compact = true,
                             onClick = { onlineActions.configure(MusicSource.All) },
                         )

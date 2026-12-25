@@ -18,7 +18,14 @@ internal class OnlineStore(private val prefs: SharedPreferences) {
                     val row = rows.optJSONObject(index) ?: return@mapNotNull null
                     val source = MusicSource.entries.firstOrNull { it.name == row.optString("source") }
                         ?: return@mapNotNull null
-                    OnlineSong(row.optString("id"), row.optString("title"), row.optString("artist"), source, row.optString("art"))
+                    OnlineSong(
+                        row.optString("id"),
+                        row.optString("title"),
+                        row.optString("artist"),
+                        source,
+                        row.optString("art"),
+                        row.optString("alias"),
+                    )
                 }
             },
         )
@@ -35,7 +42,8 @@ internal class OnlineStore(private val prefs: SharedPreferences) {
                         .put("id", song.id)
                         .put("title", song.title)
                         .put("artist", song.artist)
-                        .put("art", song.artwork),
+                        .put("art", song.artwork)
+                        .put("alias", song.alias),
                 )
             }
             root.put(name, rows)

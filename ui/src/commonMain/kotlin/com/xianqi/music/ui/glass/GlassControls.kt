@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,8 +66,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.lerp
@@ -95,6 +98,7 @@ import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.BackdropEffectScope
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
@@ -122,6 +126,10 @@ import kotlin.math.tanh
 
 private val ControlSize = 44.dp
 private val FieldShape = RoundedCornerShape(16.dp)
+private val ControlCapsuleShape: () -> Shape = { CapsuleShape }
+private val ControlNoopEffects: BackdropEffectScope.() -> Unit = {}
+private val ModalShape = RoundedCornerShape(30.dp)
+private val ModalShapeProvider: () -> Shape = { ModalShape }
 
 @Composable
 fun LiquidGlassButton(
@@ -154,77 +162,106 @@ fun LiquidGlassButton(
     val useRealBackdrop = !inSampled && backdrop !== NoopBackdrop
 
     val drawMod = if (!inSampled) {
-        Modifier
-            .drawBackdrop(
-                backdrop = backdrop,
-                shape = { shape },
-                effects = {
-                    if (useRealBackdrop) {
-                        vibrancy()
-                        blur(if (dark) 4.dp.toPx() else 5.dp.toPx())
-                        val minHalf = (size.minDimension * 0.45f).coerceAtLeast(1f)
-                        lens(
-                            refractionHeight = 11.dp.toPx().coerceAtMost(minHalf),
-                            refractionAmount = 22.dp.toPx().coerceAtMost(size.minDimension * 0.6f),
-                            depthEffect = true,
-                        )
-                    }
-                },
-                highlight = {
-                    Highlight(
-                        width = 0.65.dp,
-                        blurRadius = 0.35.dp,
-                        alpha = if (dark || isDark) 0.78f else 0.95f,
-                        style = HighlightStyle.Default(
-                            color = highlightColor,
-                            angle = 45f,
-                            falloff = 1.15f,
-                        ),
+        val shapeProvider = remember(shape) { { shape } }
+        val effectsBlock = remember(useRealBackdrop, dark) {
+            val block: BackdropEffectScope.() -> Unit = {
+                if (useRealBackdrop) {
+                    vibrancy()
+                    blur(if (dark) 4.dp.toPx() else 5.dp.toPx())
+                    val minHalf = (size.minDimension * 0.45f).coerceAtLeast(1f)
+                    lens(
+                        refractionHeight = 11.dp.toPx().coerceAtMost(minHalf),
+                        refractionAmount = 22.dp.toPx().coerceAtMost(size.minDimension * 0.6f),
+                        depthEffect = true,
                     )
-                },
-                shadow = {
-                    Shadow(
-                        radius = 14.dp,
-                        offset = DpOffset(0.dp, 4.dp),
-                        color = shadowColor,
-                    )
-                },
-                layerBlock = if (isInteractive && enabled) {
-                    {
-                        val width = size.width.coerceAtLeast(1f)
-                        val height = size.height.coerceAtLeast(1f)
-                        val progress = interactiveHighlight.pressProgress
-                        val scale = lerp(1f, 1f + 4.dp.toPx() / height, progress)
-                        val maxOffset = size.minDimension.coerceAtLeast(1f)
-                        val offset = interactiveHighlight.offset
-                        translationX = maxOffset * tanh(0.05f * offset.x / maxOffset)
-                        translationY = maxOffset * tanh(0.05f * offset.y / maxOffset)
-
-                        val maxDragScale = 4.dp.toPx() / height
-                        val offsetAngle = atan2(offset.y, offset.x)
-                        val maxDim = size.maxDimension.coerceAtLeast(1f)
-                        scaleX = scale + maxDragScale * abs(cos(offsetAngle) * offset.x / maxDim) *
-                            (width / height).fastCoerceAtMost(1f)
-                        scaleY = scale + maxDragScale * abs(sin(offsetAngle) * offset.y / maxDim) *
-                            (height / width).fastCoerceAtMost(1f)
-                    }
-                } else {
-                    null
-                },
-                onDrawSurface = {
-                    if (tint.isSpecified) {
-                        if (useRealBackdrop) {
-                            drawRect(tint, blendMode = BlendMode.Hue)
-                            drawRect(tint.copy(alpha = 0.80f))
-                        } else {
-                            drawRect(tint)
-                        }
-                    }
-                    if (resolvedSurface.isSpecified) {
-                        drawRect(resolvedSurface)
-                    }
-                },
+                }
+            }
+            block
+        }
+        val highlightBlock = remember(dark, isDark, highlightColor) {
+            val h = Highlight(
+                width = 0.65.dp,
+                blurRadius = 0.35.dp,
+                alpha = if (dark || isDark) 0.78f else 0.95f,
+                style = HighlightStyle.Default(
+                    color = highlightColor,
+                    angle = 45f,
+                    falloff = 1.15f,
+                ),
             )
+            val block: () -> Highlight = { h }
+            block
+        }
+        val shadowBlock = remember(shadowColor) {
+            val s = Shadow(
+                radius = 14.dp,
+                offset = DpOffset(0.dp, 4.dp),
+                color = shadowColor,
+            )
+            val block: () -> Shadow = { s }
+            block
+        }
+        val layerBlock = remember(interactiveHighlight, isInteractive, enabled) {
+            if (isInteractive && enabled) {
+                val block: GraphicsLayerScope.() -> Unit = {
+                    val width = size.width.coerceAtLeast(1f)
+                    val height = size.height.coerceAtLeast(1f)
+                    val progress = interactiveHighlight.pressProgress
+                    val scale = lerp(1f, 1f + 4.dp.toPx() / height, progress)
+                    val maxOffset = size.minDimension.coerceAtLeast(1f)
+                    val offset = interactiveHighlight.offset
+                    translationX = maxOffset * tanh(0.05f * offset.x / maxOffset)
+                    translationY = maxOffset * tanh(0.05f * offset.y / maxOffset)
+
+                    val maxDragScale = 4.dp.toPx() / height
+                    val offsetAngle = atan2(offset.y, offset.x)
+                    val maxDim = size.maxDimension.coerceAtLeast(1f)
+                    scaleX = scale + maxDragScale * abs(cos(offsetAngle) * offset.x / maxDim) *
+                        (width / height).fastCoerceAtMost(1f)
+                    scaleY = scale + maxDragScale * abs(sin(offsetAngle) * offset.y / maxDim) *
+                        (height / width).fastCoerceAtMost(1f)
+                }
+                block
+            } else {
+                null
+            }
+        }
+        val onDrawSurfaceBlock = remember(tint, useRealBackdrop, resolvedSurface) {
+            val block: DrawScope.() -> Unit = {
+                if (tint.isSpecified) {
+                    if (useRealBackdrop) {
+                        drawRect(tint, blendMode = BlendMode.Hue)
+                        drawRect(tint.copy(alpha = 0.80f))
+                    } else {
+                        drawRect(tint)
+                    }
+                }
+                if (resolvedSurface.isSpecified) {
+                    drawRect(resolvedSurface)
+                }
+            }
+            block
+        }
+        val backdropMod = remember(
+            backdrop,
+            shapeProvider,
+            effectsBlock,
+            highlightBlock,
+            shadowBlock,
+            layerBlock,
+            onDrawSurfaceBlock,
+        ) {
+            Modifier.drawBackdrop(
+                backdrop = backdrop,
+                shape = shapeProvider,
+                effects = effectsBlock,
+                highlight = highlightBlock,
+                shadow = shadowBlock,
+                layerBlock = layerBlock,
+                onDrawSurface = onDrawSurfaceBlock,
+            )
+        }
+        backdropMod
             .then(if (isInteractive && enabled) interactiveHighlight.modifier else Modifier)
             .then(if (isInteractive && enabled) interactiveHighlight.gestureModifier else Modifier)
     } else {
@@ -640,6 +677,104 @@ fun LiquidToggle(
     }
 
     val trackBackdrop = rememberLayerBackdrop()
+    val trackDrawBehind = remember(dampedDragAnimation, trackColor, accentColor) {
+        val block: DrawScope.() -> Unit = {
+            val f = dampedDragAnimation.value
+            drawRect(lerp(trackColor, accentColor, f))
+        }
+        block
+    }
+    val thumbBackdropDraw = remember(dampedDragAnimation) {
+        val block: DrawScope.(DrawScope.() -> Unit) -> Unit = { drawBackdrop ->
+            val p = dampedDragAnimation.pressProgress
+            val sx = lerp(2f / 3f, 0.78f, p)
+            val sy = lerp(0f, 0.78f, p)
+            scale(sx, sy) { drawBackdrop() }
+        }
+        block
+    }
+    val combinedBackdrop = rememberCombinedBackdrop(
+        outerBackdrop,
+        rememberBackdrop(trackBackdrop, thumbBackdropDraw),
+    )
+    val thumbEffects = remember(dampedDragAnimation) {
+        val block: BackdropEffectScope.() -> Unit = {
+            val p = dampedDragAnimation.pressProgress
+            blur(6f.dp.toPx() * (1f - p))
+            lens(
+                refractionHeight = 5f.dp.toPx() * p,
+                refractionAmount = 10f.dp.toPx() * p,
+                chromaticAberration = true,
+            )
+        }
+        block
+    }
+    val thumbHighlight = remember(dampedDragAnimation) {
+        val baseWidth = Highlight.Ambient.width / 1.4f
+        val baseBlur = Highlight.Ambient.blurRadius / 1.4f
+        val block: () -> Highlight = {
+            val p = dampedDragAnimation.pressProgress
+            Highlight.Ambient.copy(
+                width = baseWidth,
+                blurRadius = baseBlur,
+                alpha = p,
+            )
+        }
+        block
+    }
+    val thumbShadow = remember {
+        val s = Shadow(
+            radius = 5.dp,
+            offset = DpOffset(0.dp, 2.dp),
+            color = Color.Black.copy(alpha = 0.14f),
+        )
+        val block: () -> Shadow = { s }
+        block
+    }
+    val thumbInnerShadow = remember(dampedDragAnimation) {
+        val block: () -> InnerShadow = {
+            val p = dampedDragAnimation.pressProgress
+            InnerShadow(radius = 4f.dp * p, alpha = p)
+        }
+        block
+    }
+    val thumbLayerBlock = remember(dampedDragAnimation) {
+        val block: GraphicsLayerScope.() -> Unit = {
+            scaleX = dampedDragAnimation.scaleX
+            scaleY = dampedDragAnimation.scaleY
+            val velocity = dampedDragAnimation.velocity / 50f
+            scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
+            scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
+        }
+        block
+    }
+    val thumbOnDrawSurface = remember(dampedDragAnimation) {
+        val block: DrawScope.() -> Unit = {
+            val p = dampedDragAnimation.pressProgress
+            drawRect(Color.White.copy(alpha = 1f - p * 0.92f))
+        }
+        block
+    }
+    val thumbBackdropModifier = remember(
+        combinedBackdrop,
+        thumbEffects,
+        thumbHighlight,
+        thumbShadow,
+        thumbInnerShadow,
+        thumbLayerBlock,
+        thumbOnDrawSurface,
+    ) {
+        Modifier.drawBackdrop(
+            backdrop = combinedBackdrop,
+            shape = ControlCapsuleShape,
+            effects = thumbEffects,
+            highlight = thumbHighlight,
+            shadow = thumbShadow,
+            innerShadow = thumbInnerShadow,
+            layerBlock = thumbLayerBlock,
+            onDrawSurface = thumbOnDrawSurface,
+        )
+    }
 
     Box(
         modifier = modifier.height(32.dp),
@@ -649,10 +784,7 @@ fun LiquidToggle(
             Modifier
                 .layerBackdrop(trackBackdrop)
                 .clip(CapsuleShape)
-                .drawBehind {
-                    val f = dampedDragAnimation.value
-                    drawRect(lerp(trackColor, accentColor, f))
-                }
+                .drawBehind(trackDrawBehind)
                 .size(58.dp, 28.dp),
         )
 
@@ -667,57 +799,7 @@ fun LiquidToggle(
                 }
                 .semantics { role = Role.Switch }
                 .then(dampedDragAnimation.modifier)
-                .drawBackdrop(
-                    backdrop = rememberCombinedBackdrop(
-                        outerBackdrop,
-                        rememberBackdrop(trackBackdrop) { drawBackdrop ->
-                            val p = dampedDragAnimation.pressProgress
-                            val sx = lerp(2f / 3f, 0.78f, p)
-                            val sy = lerp(0f, 0.78f, p)
-                            scale(sx, sy) { drawBackdrop() }
-                        },
-                    ),
-                    shape = { CapsuleShape },
-                    effects = {
-                        val p = dampedDragAnimation.pressProgress
-                        blur(6f.dp.toPx() * (1f - p))
-                        lens(
-                            refractionHeight = 5f.dp.toPx() * p,
-                            refractionAmount = 10f.dp.toPx() * p,
-                            chromaticAberration = true,
-                        )
-                    },
-                    highlight = {
-                        val p = dampedDragAnimation.pressProgress
-                        Highlight.Ambient.copy(
-                            width = Highlight.Ambient.width / 1.4f,
-                            blurRadius = Highlight.Ambient.blurRadius / 1.4f,
-                            alpha = p,
-                        )
-                    },
-                    shadow = {
-                        Shadow(
-                            radius = 5.dp,
-                            offset = DpOffset(0.dp, 2.dp),
-                            color = Color.Black.copy(alpha = 0.14f),
-                        )
-                    },
-                    innerShadow = {
-                        val p = dampedDragAnimation.pressProgress
-                        InnerShadow(radius = 4f.dp * p, alpha = p)
-                    },
-                    layerBlock = {
-                        scaleX = dampedDragAnimation.scaleX
-                        scaleY = dampedDragAnimation.scaleY
-                        val velocity = dampedDragAnimation.velocity / 50f
-                        scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
-                        scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
-                    },
-                    onDrawSurface = {
-                        val p = dampedDragAnimation.pressProgress
-                        drawRect(Color.White.copy(alpha = 1f - p * 0.92f))
-                    },
-                )
+                .then(thumbBackdropModifier)
                 .size(34.dp, 24.dp),
         )
     }
@@ -802,44 +884,181 @@ fun LiquidSegmentedControl(
             }
         }
 
+        val isInteracting by remember(dragAnim) {
+            derivedStateOf {
+                dragAnim.isUserDragging ||
+                    dragAnim.pressProgress > 0.001f ||
+                    abs(dragAnim.velocity) > 0.05f
+            }
+        }
+        val useLiquidPill = floating || isInteracting
+
+        val trackMod = if (hasOuterBackdrop) {
+            val trackEffects = remember {
+                val block: BackdropEffectScope.() -> Unit = {
+                    vibrancy()
+                    blur(6.dp.toPx())
+                    lens(12.dp.toPx(), 20.dp.toPx(), depthEffect = true)
+                }
+                block
+            }
+            val trackHighlight = remember(isDark, highlightColor) {
+                val h = Highlight(
+                    width = 0.65.dp,
+                    blurRadius = 0.3.dp,
+                    alpha = if (isDark) 0.72f else 0.92f,
+                    style = HighlightStyle.Default(color = highlightColor),
+                )
+                val block: () -> Highlight = { h }
+                block
+            }
+            val trackShadow = remember(shadowColor) {
+                val s = Shadow(
+                    radius = 16.dp,
+                    offset = DpOffset(0.dp, 5.dp),
+                    color = shadowColor,
+                )
+                val block: () -> Shadow = { s }
+                block
+            }
+            val trackOnDrawSurface = remember(trackFill) {
+                val block: DrawScope.() -> Unit = { drawRect(trackFill) }
+                block
+            }
+            remember(
+                outerBackdrop,
+                trackEffects,
+                trackHighlight,
+                trackShadow,
+                trackOnDrawSurface,
+            ) {
+                Modifier.drawBackdrop(
+                    backdrop = outerBackdrop,
+                    shape = ControlCapsuleShape,
+                    effects = trackEffects,
+                    highlight = trackHighlight,
+                    shadow = trackShadow,
+                    onDrawSurface = trackOnDrawSurface,
+                )
+            }
+        } else {
+            Modifier
+                .clip(CapsuleShape)
+                .background(trackFill, CapsuleShape)
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .layerBackdrop(trackBackdrop)
-                .then(
-                    if (hasOuterBackdrop) {
-                        Modifier.drawBackdrop(
-                            backdrop = outerBackdrop,
-                            shape = { CapsuleShape },
-                            effects = {
-                                vibrancy()
-                                blur(6.dp.toPx())
-                                lens(12.dp.toPx(), 20.dp.toPx(), depthEffect = true)
-                            },
-                            highlight = {
-                                Highlight(
-                                    width = 0.65.dp,
-                                    blurRadius = 0.3.dp,
-                                    alpha = if (isDark) 0.72f else 0.92f,
-                                    style = HighlightStyle.Default(color = highlightColor),
-                                )
-                            },
-                            shadow = {
-                                Shadow(
-                                    radius = 16.dp,
-                                    offset = DpOffset(0.dp, 5.dp),
-                                    color = shadowColor,
-                                )
-                            },
-                            onDrawSurface = { drawRect(trackFill) },
-                        )
-                    } else {
-                        Modifier
-                            .clip(CapsuleShape)
-                            .background(trackFill, CapsuleShape)
-                    },
-                ),
+                .then(if (useLiquidPill) Modifier.layerBackdrop(trackBackdrop) else Modifier)
+                .then(trackMod),
         )
+
+        val pillLayerBlock = remember(dragAnim) {
+            val block: GraphicsLayerScope.() -> Unit = {
+                scaleX = dragAnim.scaleX
+                scaleY = dragAnim.scaleY
+                val stretch = (abs(dragAnim.velocity) / 12f).fastCoerceIn(0f, 0.18f)
+                scaleX /= 1f - stretch
+                scaleY *= 1f - stretch * 0.34f
+            }
+            block
+        }
+        val combinedBackdrop = rememberCombinedBackdrop(outerBackdrop, trackBackdrop)
+        val pillEffects = remember(dragAnim) {
+            val block: BackdropEffectScope.() -> Unit = {
+                val p = dragAnim.pressProgress
+                lens(
+                    refractionHeight = 7.dp.toPx() * p,
+                    refractionAmount = 12.dp.toPx() * p,
+                    chromaticAberration = true,
+                )
+            }
+            block
+        }
+        val pillHighlight = remember(dragAnim, isDark, highlightColor) {
+            val restAlpha = if (isDark) 0.5f else 0.85f
+            val style = HighlightStyle.Default(color = highlightColor)
+            val block: () -> Highlight = {
+                val p = dragAnim.pressProgress
+                Highlight(
+                    width = 0.6.dp,
+                    blurRadius = 0.3.dp,
+                    alpha = lerp(restAlpha, 1f, p),
+                    style = style,
+                )
+            }
+            block
+        }
+        val pillShadow = remember(isDark, shadowColor) {
+            val s = Shadow(
+                radius = 8.dp,
+                offset = DpOffset(0.dp, 2.dp),
+                color = shadowColor,
+                alpha = if (isDark) 0.55f else 0.65f,
+            )
+            val block: () -> Shadow = { s }
+            block
+        }
+        val pillInnerShadow = remember(dragAnim) {
+            val block: () -> InnerShadow = {
+                val p = dragAnim.pressProgress
+                InnerShadow(radius = 5.dp * p, alpha = p * 0.7f)
+            }
+            block
+        }
+        val pillOnDrawSurface = remember(dragAnim, pillFill) {
+            val block: DrawScope.() -> Unit = {
+                val p = dragAnim.pressProgress
+                drawRect(pillFill.copy(alpha = lerp(0.94f, 0.28f, p)))
+            }
+            block
+        }
+        val pillBackdropMod = remember(
+            combinedBackdrop,
+            pillEffects,
+            pillHighlight,
+            pillShadow,
+            pillInnerShadow,
+            pillLayerBlock,
+            pillOnDrawSurface,
+        ) {
+            Modifier.drawBackdrop(
+                backdrop = combinedBackdrop,
+                shape = ControlCapsuleShape,
+                effects = pillEffects,
+                highlight = pillHighlight,
+                shadow = pillShadow,
+                innerShadow = pillInnerShadow,
+                layerBlock = pillLayerBlock,
+                onDrawSurface = pillOnDrawSurface,
+            )
+        }
+        val restHighlight = remember(isDark, highlightColor) {
+            val h = Highlight(
+                width = 0.6.dp,
+                blurRadius = 0.3.dp,
+                alpha = if (isDark) 0.5f else 0.85f,
+                style = HighlightStyle.Default(color = highlightColor),
+            )
+            val block: () -> Highlight = { h }
+            block
+        }
+        val restOnDrawSurface = remember(pillFill) {
+            val color = pillFill.copy(alpha = 0.94f)
+            val block: DrawScope.() -> Unit = { drawRect(color) }
+            block
+        }
+        val restPillMod = remember(restHighlight, pillShadow, restOnDrawSurface) {
+            Modifier.drawBackdrop(
+                backdrop = NoopBackdrop,
+                shape = ControlCapsuleShape,
+                effects = ControlNoopEffects,
+                highlight = restHighlight,
+                shadow = pillShadow,
+                onDrawSurface = restOnDrawSurface,
+            )
+        }
 
         Box(
             modifier = Modifier
@@ -850,53 +1069,20 @@ fun LiquidSegmentedControl(
                         else size.width - (dragAnim.value + 1f) * cellWidthPx
                 }
                 .then(dragAnim.modifier)
-                .drawBackdrop(
-                    backdrop = rememberCombinedBackdrop(outerBackdrop, trackBackdrop),
-                    shape = { CapsuleShape },
-                    effects = {
-                        val p = dragAnim.pressProgress
-                        lens(
-                            refractionHeight = 7.dp.toPx() * p,
-                            refractionAmount = 12.dp.toPx() * p,
-                            chromaticAberration = true,
-                        )
-                    },
-                    highlight = {
-                        val p = dragAnim.pressProgress
-                        Highlight(
-                            width = 0.6.dp,
-                            blurRadius = 0.3.dp,
-                            alpha = lerp(if (isDark) 0.5f else 0.85f, 1f, p),
-                            style = HighlightStyle.Default(color = highlightColor),
-                        )
-                    },
-                    shadow = {
-                        Shadow(
-                            radius = 8.dp,
-                            offset = DpOffset(0.dp, 2.dp),
-                            color = shadowColor,
-                            alpha = if (isDark) 0.55f else 0.65f,
-                        )
-                    },
-                    innerShadow = {
-                        val p = dragAnim.pressProgress
-                        InnerShadow(radius = 5.dp * p, alpha = p * 0.7f)
-                    },
-                    layerBlock = {
-                        scaleX = dragAnim.scaleX
-                        scaleY = dragAnim.scaleY
-                        val stretch = (abs(dragAnim.velocity) / 12f).fastCoerceIn(0f, 0.18f)
-                        scaleX /= 1f - stretch
-                        scaleY *= 1f - stretch * 0.34f
-                    },
-                    onDrawSurface = {
-                        val p = dragAnim.pressProgress
-                        drawRect(pillFill.copy(alpha = lerp(0.94f, 0.28f, p)))
-                    },
-                )
                 .height(height - 6.dp)
                 .fillMaxWidth(1f / count),
-        )
+        ) {
+            if (useLiquidPill) {
+                Box(modifier = Modifier.fillMaxSize().then(pillBackdropMod))
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(pillLayerBlock)
+                        .then(restPillMod),
+                )
+            }
+        }
 
         Row(
             modifier = Modifier
@@ -960,14 +1146,17 @@ fun LiquidProgressSlider(
     val latestOnScrubbing by rememberUpdatedState(onScrubbing)
     var scrubbing by remember { mutableStateOf(false) }
 
-    val waveAmp by animateFloatAsState(
+    val waveAmpState = animateFloatAsState(
         targetValue = if (enabled && isPlaying && !scrubbing) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.84f, stiffness = 240f),
         label = "sliderWaveAmp",
     )
+    val waveActive by remember(waveAmpState) {
+        derivedStateOf { waveAmpState.value > 0.005f }
+    }
     var wavePhase by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(waveAmp > 0.005f) {
-        if (waveAmp <= 0.005f) return@LaunchedEffect
+    LaunchedEffect(waveActive) {
+        if (!waveActive) return@LaunchedEffect
         var lastNanos = 0L
         val twoPi = (2.0 * PI).toFloat()
         while (true) {
@@ -979,12 +1168,12 @@ fun LiquidProgressSlider(
         }
     }
 
-    val trackStrokeDp by animateFloatAsState(
+    val trackStrokeDpState = animateFloatAsState(
         targetValue = if (scrubbing) 5.8f else 3.4f,
         animationSpec = GlassMotion.TactileSpring,
         label = "sliderTrackStroke",
     )
-    val scrubGlow by animateFloatAsState(
+    val scrubGlowState = animateFloatAsState(
         targetValue = if (enabled && scrubbing) 1f else 0f,
         animationSpec = tween(
             durationMillis = if (scrubbing) 140 else 260,
@@ -1048,7 +1237,7 @@ fun LiquidProgressSlider(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .layerBackdrop(trackBackdrop)
+                .then(if (enabled) Modifier.layerBackdrop(trackBackdrop) else Modifier)
                 .then(
                     if (!enabled) {
                         Modifier
@@ -1072,7 +1261,9 @@ fun LiquidProgressSlider(
                     .height(14.dp),
             ) {
                 val cy = size.height / 2f
-                val strokePx = trackStrokeDp.dp.toPx()
+                val strokePx = trackStrokeDpState.value.dp.toPx()
+                val scrubGlow = scrubGlowState.value
+                val waveAmp = waveAmpState.value
                 val glowExtraPx = lerp(3.0f, 7.5f, scrubGlow).dp.toPx()
                 val glowAlpha = lerp(0.24f, 0.42f, scrubGlow)
                 val activeW = (size.width * dragAnim.progress).fastCoerceIn(0f, size.width)
@@ -1177,6 +1368,95 @@ fun LiquidProgressSlider(
         }
 
         if (enabled) {
+            val thumbBackdropDraw = remember(dragAnim) {
+                val block: DrawScope.(DrawScope.() -> Unit) -> Unit = { drawBackdrop ->
+                    val p = dragAnim.pressProgress
+                    scale(lerp(0.75f, 1.15f, p), lerp(0f, 1.15f, p)) { drawBackdrop() }
+                }
+                block
+            }
+            val thumbBackdrop = rememberBackdrop(trackBackdrop, thumbBackdropDraw)
+            val thumbEffects = remember(dragAnim) {
+                val block: BackdropEffectScope.() -> Unit = {
+                    val p = dragAnim.pressProgress
+                    blur(4f.dp.toPx() * (1f - p))
+                    lens(
+                        refractionHeight = 6f.dp.toPx() * p,
+                        refractionAmount = 10f.dp.toPx() * p,
+                        chromaticAberration = true,
+                    )
+                }
+                block
+            }
+            val thumbHighlight = remember(dragAnim) {
+                val block: () -> Highlight = {
+                    val p = dragAnim.pressProgress
+                    Highlight.Ambient.copy(
+                        width = 0.7.dp,
+                        blurRadius = 0.35.dp,
+                        alpha = lerp(0.62f, 1f, p),
+                    )
+                }
+                block
+            }
+            val thumbShadow = remember(dragAnim) {
+                val block: () -> Shadow = {
+                    val p = dragAnim.pressProgress
+                    Shadow(
+                        radius = (lerp(6f, 10f, p)).dp,
+                        offset = DpOffset(0.dp, lerp(2f, 3f, p).dp),
+                        color = Color.Black.copy(alpha = lerp(0.30f, 0.42f, p)),
+                    )
+                }
+                block
+            }
+            val thumbInnerShadow = remember(dragAnim) {
+                val block: () -> InnerShadow = {
+                    val p = dragAnim.pressProgress
+                    InnerShadow(radius = 3.dp * p, alpha = p * 0.85f)
+                }
+                block
+            }
+            val thumbLayerBlock = remember(dragAnim) {
+                val block: GraphicsLayerScope.() -> Unit = {
+                    scaleX = dragAnim.scaleX
+                    scaleY = dragAnim.scaleY
+                    val stretch = (abs(dragAnim.velocity) / 11f).fastCoerceIn(0f, 0.24f)
+                    scaleX /= 1f - stretch
+                    scaleY *= 1f - stretch * 0.32f
+                }
+                block
+            }
+            val thumbOnDrawSurface = remember(dragAnim, accentColor) {
+                val block: DrawScope.() -> Unit = {
+                    val p = dragAnim.pressProgress
+                    drawRect(Color.White.copy(alpha = 1f - p * 0.82f))
+                    if (p > 0.01f) {
+                        drawRect(accentColor.copy(alpha = 0.14f * p))
+                    }
+                }
+                block
+            }
+            val thumbBackdropMod = remember(
+                thumbBackdrop,
+                thumbEffects,
+                thumbHighlight,
+                thumbShadow,
+                thumbInnerShadow,
+                thumbLayerBlock,
+                thumbOnDrawSurface,
+            ) {
+                Modifier.drawBackdrop(
+                    backdrop = thumbBackdrop,
+                    shape = ControlCapsuleShape,
+                    effects = thumbEffects,
+                    highlight = thumbHighlight,
+                    shadow = thumbShadow,
+                    innerShadow = thumbInnerShadow,
+                    layerBlock = thumbLayerBlock,
+                    onDrawSurface = thumbOnDrawSurface,
+                )
+            }
             Box(
                 Modifier
                     .graphicsLayer {
@@ -1187,56 +1467,7 @@ fun LiquidProgressSlider(
                         ) * if (isLtr) 1f else -1f
                     }
                     .then(dragAnim.modifier)
-                    .drawBackdrop(
-                        backdrop = rememberBackdrop(trackBackdrop) { drawBackdrop ->
-                            val p = dragAnim.pressProgress
-                            scale(lerp(0.75f, 1.15f, p), lerp(0f, 1.15f, p)) { drawBackdrop() }
-                        },
-                        shape = { CapsuleShape },
-                        effects = {
-                            val p = dragAnim.pressProgress
-                            blur(4f.dp.toPx() * (1f - p))
-                            lens(
-                                refractionHeight = 6f.dp.toPx() * p,
-                                refractionAmount = 10f.dp.toPx() * p,
-                                chromaticAberration = true,
-                            )
-                        },
-                        highlight = {
-                            val p = dragAnim.pressProgress
-                            Highlight.Ambient.copy(
-                                width = 0.7.dp,
-                                blurRadius = 0.35.dp,
-                                alpha = lerp(0.62f, 1f, p),
-                            )
-                        },
-                        shadow = {
-                            val p = dragAnim.pressProgress
-                            Shadow(
-                                radius = (lerp(6f, 10f, p)).dp,
-                                offset = DpOffset(0.dp, lerp(2f, 3f, p).dp),
-                                color = Color.Black.copy(alpha = lerp(0.30f, 0.42f, p)),
-                            )
-                        },
-                        innerShadow = {
-                            val p = dragAnim.pressProgress
-                            InnerShadow(radius = 3.dp * p, alpha = p * 0.85f)
-                        },
-                        layerBlock = {
-                            scaleX = dragAnim.scaleX
-                            scaleY = dragAnim.scaleY
-                            val stretch = (abs(dragAnim.velocity) / 11f).fastCoerceIn(0f, 0.24f)
-                            scaleX /= 1f - stretch
-                            scaleY *= 1f - stretch * 0.32f
-                        },
-                        onDrawSurface = {
-                            val p = dragAnim.pressProgress
-                            drawRect(Color.White.copy(alpha = 1f - p * 0.82f))
-                            if (p > 0.01f) {
-                                drawRect(accentColor.copy(alpha = 0.14f * p))
-                            }
-                        },
-                    )
+                    .then(thumbBackdropMod)
                     .size(20.dp, 13.dp),
             )
         }
@@ -1295,11 +1526,11 @@ fun LiquidModalContainer(
     }
 
     val dimBase = Glass.DialogDim
-    val dragDismissProgress = (dragOffsetY.value / dialogHeightPx.coerceAtLeast(1f)).fastCoerceIn(0f, 1f)
     Box(
         modifier = modifier
             .fillMaxSize()
             .drawBehind {
+                val dragDismissProgress = (dragOffsetY.value / dialogHeightPx.coerceAtLeast(1f)).fastCoerceIn(0f, 1f)
                 val effectiveAlpha = dimBase.alpha * dimAnim.value * (1f - dragDismissProgress * 0.65f)
                 drawRect(dimBase.copy(alpha = effectiveAlpha.fastCoerceIn(0f, 1f)))
             }
@@ -1316,6 +1547,62 @@ fun LiquidModalContainer(
         val surfaceTint = Glass.ThickSurface
         val highlightColor = Glass.HighlightColor
         val shadowColor = Glass.AmbientShadow
+        val modalEffects = remember(hasBackdrop, isDark) {
+            val block: BackdropEffectScope.() -> Unit = {
+                if (hasBackdrop) {
+                    colorControls(
+                        brightness = if (isDark) 0f else 0.16f,
+                        saturation = 1.5f,
+                    )
+                    blur(if (isDark) 14f.dp.toPx() else 18f.dp.toPx())
+                    lens(22f.dp.toPx(), 42f.dp.toPx(), depthEffect = true)
+                }
+            }
+            block
+        }
+        val modalHighlight = remember(isDark, highlightColor) {
+            val h = Highlight(
+                width = 0.75.dp,
+                blurRadius = 0.4.dp,
+                alpha = if (isDark) 0.68f else 0.92f,
+                style = HighlightStyle.Default(
+                    color = highlightColor,
+                    angle = 45f,
+                    falloff = 1.15f,
+                ),
+            )
+            val block: () -> Highlight = { h }
+            block
+        }
+        val modalShadow = remember(shadowColor) {
+            val s = Shadow(
+                radius = 32.dp,
+                offset = DpOffset(0.dp, 12.dp),
+                color = shadowColor,
+            )
+            val block: () -> Shadow = { s }
+            block
+        }
+        val modalOnDrawSurface = remember(surfaceTint) {
+            val block: DrawScope.() -> Unit = { drawRect(surfaceTint) }
+            block
+        }
+        val modalBackdropMod = remember(
+            backdrop,
+            modalEffects,
+            modalHighlight,
+            modalShadow,
+            modalOnDrawSurface,
+        ) {
+            Modifier.drawBackdrop(
+                backdrop = backdrop,
+                shape = ModalShapeProvider,
+                effects = modalEffects,
+                highlight = modalHighlight,
+                shadow = modalShadow,
+                onDrawSurface = modalOnDrawSurface,
+            )
+        }
 
         Column(
             modifier = Modifier
@@ -1323,6 +1610,7 @@ fun LiquidModalContainer(
                 .fillMaxWidth()
                 .onSizeChanged { dialogHeightPx = it.height.toFloat().coerceAtLeast(180f) }
                 .graphicsLayer {
+                    val dragDismissProgress = (dragOffsetY.value / dialogHeightPx.coerceAtLeast(1f)).fastCoerceIn(0f, 1f)
                     val s = scaleAnim.value * (1f - dragDismissProgress * 0.045f)
                     scaleX = s
                     scaleY = s
@@ -1367,40 +1655,7 @@ fun LiquidModalContainer(
                         },
                     )
                 }
-                .drawBackdrop(
-                    backdrop = backdrop,
-                    shape = { RoundedCornerShape(30.dp) },
-                    effects = {
-                        if (hasBackdrop) {
-                            colorControls(
-                                brightness = if (isDark) 0f else 0.16f,
-                                saturation = 1.5f,
-                            )
-                            blur(if (isDark) 14f.dp.toPx() else 18f.dp.toPx())
-                            lens(22f.dp.toPx(), 42f.dp.toPx(), depthEffect = true)
-                        }
-                    },
-                    highlight = {
-                        Highlight(
-                            width = 0.75.dp,
-                            blurRadius = 0.4.dp,
-                            alpha = if (isDark) 0.68f else 0.92f,
-                            style = HighlightStyle.Default(
-                                color = highlightColor,
-                                angle = 45f,
-                                falloff = 1.15f,
-                            ),
-                        )
-                    },
-                    shadow = {
-                        Shadow(
-                            radius = 32.dp,
-                            offset = DpOffset(0.dp, 12.dp),
-                            color = shadowColor,
-                        )
-                    },
-                    onDrawSurface = { drawRect(surfaceTint) },
-                )
+                .then(modalBackdropMod)
                 .padding(horizontal = 22.dp, vertical = 18.dp),
         ) {
             if (swipeToDismiss) {

@@ -22,15 +22,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +42,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.BackdropEffectScope
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.colorControls
@@ -45,6 +50,7 @@ import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.highlight.HighlightStyle
+import com.kyant.backdrop.isRuntimeShaderSupported
 import com.kyant.backdrop.shadow.Shadow
 
 /** 液态玻璃光学档位（对应 Apple HIG Liquid Glass 材质分层）。 */
@@ -115,64 +121,149 @@ fun GlassSurface(
             GlassVariant.Thick -> if (isDark) 0.58f else 0.85f
         }
         val hasRealBackdrop = backdrop !== NoopBackdrop
+        val resolvedHighlightColor = if (resolvedVariant == GlassVariant.Clear) {
+            Color.White.copy(alpha = 0.55f)
+        } else {
+            highlightColor
+        }
 
-        Box(
-            modifier = modifier.drawBackdrop(
-                backdrop = backdrop,
-                shape = { shape },
-                effects = {
-                    if (hasRealBackdrop) {
-                        if (resolvedVariant == GlassVariant.Thick) {
-                            colorControls(
-                                brightness = if (isDark) 0f else 0.14f,
-                                saturation = 1.45f,
-                            )
-                        } else {
-                            vibrancy()
-                        }
-                        blur(blurDp.toPx())
-                        val minHalf = (size.minDimension * 0.45f).coerceAtLeast(1f)
-                        val rHeight = refractHeightDp.toPx().coerceAtMost(minHalf)
-                        val rAmount = refractAmountDp.toPx().coerceAtMost(size.minDimension * 0.65f)
-                        lens(
-                            refractionHeight = rHeight,
-                            refractionAmount = rAmount,
-                            depthEffect = true,
-                            chromaticAberration = chromaticAberration,
-                        )
-                    }
-                },
-                highlight = {
-                    Highlight(
-                        width = 0.65.dp,
-                        blurRadius = 0.35.dp,
-                        alpha = highlightAlpha,
-                        style = HighlightStyle.Default(
-                            color = if (resolvedVariant == GlassVariant.Clear) {
-                                Color.White.copy(alpha = 0.55f)
-                            } else {
-                                highlightColor
-                            },
-                            angle = 45f,
-                            falloff = 1.15f,
-                        ),
-                    )
-                },
-                shadow = {
-                    if (elevation > 0.dp) {
-                        Shadow(
-                            radius = (elevation * 1.5f).coerceAtMost(28.dp),
-                            offset = DpOffset(0.dp, (elevation * 0.35f).coerceAtMost(8.dp)),
-                            color = ambientShadow,
+        if (hasRealBackdrop) {
+            val shapeProvider = remember(shape) { { shape } }
+            val effectsBlock = remember(
+                resolvedVariant,
+                isDark,
+                blurDp,
+                refractHeightDp,
+                refractAmountDp,
+                chromaticAberration,
+            ) {
+                val block: BackdropEffectScope.() -> Unit = {
+                    if (resolvedVariant == GlassVariant.Thick) {
+                        colorControls(
+                            brightness = if (isDark) 0f else 0.14f,
+                            saturation = 1.45f,
                         )
                     } else {
-                        null
+                        vibrancy()
                     }
-                },
-                onDrawSurface = { drawRect(surfaceTint) },
-            ),
-            content = content,
-        )
+                    blur(blurDp.toPx())
+                    val minHalf = (size.minDimension * 0.45f).coerceAtLeast(1f)
+                    val rHeight = refractHeightDp.toPx().coerceAtMost(minHalf)
+                    val rAmount = refractAmountDp.toPx().coerceAtMost(size.minDimension * 0.65f)
+                    lens(
+                        refractionHeight = rHeight,
+                        refractionAmount = rAmount,
+                        depthEffect = true,
+                        chromaticAberration = chromaticAberration,
+                    )
+                }
+                block
+            }
+            val highlightBlock = remember(highlightAlpha, resolvedHighlightColor) {
+                val h = Highlight(
+                    width = 0.65.dp,
+                    blurRadius = 0.35.dp,
+                    alpha = highlightAlpha,
+                    style = HighlightStyle.Default(
+                        color = resolvedHighlightColor,
+                        angle = 45f,
+                        falloff = 1.15f,
+                    ),
+                )
+                val block: () -> Highlight = { h }
+                block
+            }
+            val shadowBlock = remember(elevation, ambientShadow) {
+                val s = if (elevation > 0.dp) {
+                    Shadow(
+                        radius = (elevation * 1.5f).coerceAtMost(28.dp),
+                        offset = DpOffset(0.dp, (elevation * 0.35f).coerceAtMost(8.dp)),
+                        color = ambientShadow,
+                    )
+                } else {
+                    null
+                }
+                val block: () -> Shadow? = { s }
+                block
+            }
+            val onDrawSurfaceBlock = remember(surfaceTint) {
+                val block: DrawScope.() -> Unit = { drawRect(surfaceTint) }
+                block
+            }
+            val backdropModifier = remember(
+                backdrop,
+                shapeProvider,
+                effectsBlock,
+                highlightBlock,
+                shadowBlock,
+                onDrawSurfaceBlock,
+            ) {
+                Modifier.drawBackdrop(
+                    backdrop = backdrop,
+                    shape = shapeProvider,
+                    effects = effectsBlock,
+                    highlight = highlightBlock,
+                    shadow = shadowBlock,
+                    onDrawSurface = onDrawSurfaceBlock,
+                )
+            }
+
+            Box(
+                modifier = modifier.then(backdropModifier),
+                content = content,
+            )
+        } else {
+            val rimColor = if (isRuntimeShaderSupported()) {
+                resolvedHighlightColor.copy(alpha = 1f)
+            } else {
+                resolvedHighlightColor
+            }
+            Box(
+                modifier = modifier
+                    .then(
+                        if (elevation > 0.dp) {
+                            Modifier.shadow(
+                                elevation = elevation,
+                                shape = shape,
+                                ambientColor = ambientShadow,
+                                spotColor = ambientShadow,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .clip(shape)
+                    .drawWithCache {
+                        val outline = shape.createOutline(size, layoutDirection, this)
+                        // 外层已 clip(shape)，双倍线宽绘制后恰好保留 0.65.dp 内侧高光边
+                        val strokeWidthPx = 0.65.dp.toPx() * 2f
+                        val rimMidColor = rimColor.copy(alpha = rimColor.alpha * 0.45f)
+                        val highlightBrush = Brush.linearGradient(
+                            colorStops = arrayOf(
+                                0.0f to rimColor,
+                                0.25f to rimMidColor,
+                                0.5f to Color.Transparent,
+                                0.75f to rimMidColor,
+                                1.0f to rimColor,
+                            ),
+                            start = Offset.Zero,
+                            end = Offset(size.width, size.height),
+                        )
+                        onDrawWithContent {
+                            drawOutline(outline, color = surfaceTint, style = Fill)
+                            drawContent()
+                            drawOutline(
+                                outline = outline,
+                                brush = highlightBrush,
+                                alpha = highlightAlpha,
+                                style = Stroke(strokeWidthPx),
+                                blendMode = BlendMode.Plus,
+                            )
+                        }
+                    },
+                content = content,
+            )
+        }
     } else {
         val cardFill = if (fill == stdFill) Palette.CardBg else fill
         // 落地 Mose moseSurface 三层静态表面：柔和底部接触影 + 极细冷灰内描边 + 顶部约 1dp 环境内高光

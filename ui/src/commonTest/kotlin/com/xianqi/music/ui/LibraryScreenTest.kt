@@ -3,6 +3,7 @@ package com.xianqi.music.ui
 import com.xianqi.music.library.Library
 import com.xianqi.music.library.Playlist
 import com.xianqi.music.library.Track
+import com.xianqi.music.search.mergeSearchResults
 import com.xianqi.music.player.RepeatMode
 import com.xianqi.music.player.SleepTimerOption
 import com.xianqi.music.player.SleepTimerState
@@ -14,6 +15,26 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LibraryScreenTest {
+    @Test
+    fun mergedResultsPreferImportedCopiesAndKeepDistinctUnknownArtists() {
+        val first = OnlineSong("1", "回家 (Live)", "A", MusicSource.Cloud)
+        val unknown = first.copy(id = "2", artist = "未知艺人")
+        val other = unknown.copy(source = MusicSource.Kuwo)
+        val imported = first.copy(source = MusicSource.Library, title = "回家（Live）")
+        assertEquals(listOf(imported, other, unknown), mergeSearchResults(
+            listOf(listOf(first, unknown, first), listOf(other, imported))
+        ))
+    }
+
+    @Test
+    fun unifiedSearchCombinesMatchingTitlesAndArtistsWithoutLosingVersions() {
+        val song = OnlineSong("1", "Hello", "Adele", MusicSource.Cloud)
+        val same = OnlineSong("2", " HELLO ", "adele", MusicSource.Kuwo)
+        val live = same.copy(id = "3", title = "Hello (Live)")
+        val cover = song.copy(id = "4", artist = "Lionel Richie")
+        assertEquals(listOf(song, cover, live), mergeSearchResults(listOf(listOf(song, cover), listOf(same, live))))
+    }
+
     @Test
     fun formatsUnknownAndLongDurations() {
         assertEquals("0:00", timestamp(-1))
@@ -75,9 +96,21 @@ class LibraryScreenTest {
         val summary = localDiagnosticsText(state)
         assertTrue(summary.contains("0.4.0"))
         assertTrue(summary.contains("累计 3 次"))
-        assertTrue(summary.contains("网易云 / Audius"))
+        assertTrue(summary.contains("搜索范围：已导入曲库与在线歌曲"))
+        assertTrue(
+            listOf(
+                MusicSource.Cloud,
+                MusicSource.Kuwo,
+                MusicSource.Bilibili,
+                MusicSource.Audius,
+                MusicSource.JioSaavn,
+                MusicSource.CcMixter,
+            ).none { it.label in summary },
+        )
         assertTrue(summary.contains("在线收藏：1 首 · 在线歌单：1 个"))
         assertTrue(summary.contains("异常文件：1 首"))
+        assertTrue(MusicSource.Kuwo.builtIn)
+        assertEquals("Kuwo:1", OnlineSong("1", "晴天", "吴雨霏", MusicSource.Kuwo).key)
     }
 
     @Test

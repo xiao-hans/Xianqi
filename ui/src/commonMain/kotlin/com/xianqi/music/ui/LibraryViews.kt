@@ -39,6 +39,8 @@ import com.xianqi.music.ui.glass.LiquidSegmentedControl
 import com.xianqi.music.ui.glass.Palette
 import com.xianqi.music.ui.glass.tactileClickable
 
+private val TrackRowShape = RoundedCornerShape(18.dp)
+
 internal enum class LibrarySubTab(val label: String) {
     Songs("单曲"),
     Favorites("喜欢"),
@@ -82,6 +84,7 @@ internal fun LibraryMainTab(
             .fillMaxSize()
             .padding(start = startPad, end = endPad, top = topPad),
     ) {
+        val subTabLabels = remember { LibrarySubTab.entries.map { it.label } }
         Row(
             Modifier.fillMaxWidth().padding(bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -94,7 +97,7 @@ internal fun LibraryMainTab(
                 color = Palette.TextPrimary,
             )
             LiquidSegmentedControl(
-                items = LibrarySubTab.entries.map { it.label },
+                items = subTabLabels,
                 selectedIndex = subTab.ordinal,
                 onSelect = { onSubTabChange(LibrarySubTab.entries[it]) },
                 height = 38.dp,
@@ -105,7 +108,9 @@ internal fun LibraryMainTab(
         when (subTab) {
             LibrarySubTab.Songs -> {
                 val base = if (searchInput.isBlank()) state.library.tracks else state.results
-                val displayed = state.library.sort(base, state.settings.trackSort)
+                val displayed = remember(state.library, base, state.settings.trackSort) {
+                    state.library.sort(base, state.settings.trackSort)
+                }
                 val searching = searchInput.isNotBlank() && searchInput != state.query
 
                 if (actions != null) {
@@ -180,13 +185,17 @@ internal fun LibraryMainTab(
                         subtitle = if (searchInput.isNotBlank()) "尝试更短的关键词，或检查歌名与艺人标签" else "点击左侧「+」添加本地音频，或从首页导入整个文件夹",
                     )
                 } else {
-                    val ids = displayed.map { it.id }
+                    val ids = remember(displayed) { displayed.map { it.id } }
                     LazyColumn(
                         Modifier.weight(1f).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(9.dp),
                         contentPadding = PaddingValues(bottom = botPad + if (multiSelect && selectedIds.isNotEmpty()) 64.dp else 0.dp),
                     ) {
-                        itemsIndexed(displayed, key = { _, t -> t.id }) { index, track ->
+                        itemsIndexed(
+                            displayed,
+                            key = { _, t -> t.id },
+                            contentType = { _, _ -> "track" },
+                        ) { index, track ->
                             RichTrackRow(
                                 track = track,
                                 index = index,
@@ -254,7 +263,7 @@ internal fun LibraryMainTab(
                 if (favs.isEmpty()) {
                     EmptyStateBox(XIcon.HeartOutline, "还没有喜欢的音乐", "点按歌曲右侧的心形图标即可收入这里")
                 } else {
-                    val ids = favs.map { it.id }
+                    val ids = remember(favs) { favs.map { it.id } }
                     if (actions != null) {
                         Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             GlassActionButton(
@@ -270,7 +279,11 @@ internal fun LibraryMainTab(
                         verticalArrangement = Arrangement.spacedBy(9.dp),
                         contentPadding = PaddingValues(bottom = botPad),
                     ) {
-                        itemsIndexed(favs, key = { _, t -> "fav-${t.id}" }) { idx, track ->
+                        itemsIndexed(
+                            favs,
+                            key = { _, t -> "fav-${t.id}" },
+                            contentType = { _, _ -> "track" },
+                        ) { idx, track ->
                             RichTrackRow(
                                 track = track,
                                 index = idx,
@@ -289,8 +302,10 @@ internal fun LibraryMainTab(
             }
 
             LibrarySubTab.Artists -> {
-                val groups = state.library.artists
-                val detail = selectedArtist?.let { name -> groups.firstOrNull { it.name == name } }
+                val groups = remember(state.library) { state.library.artists }
+                val detail = remember(selectedArtist, groups) {
+                    selectedArtist?.let { name -> groups.firstOrNull { it.name == name } }
+                }
                 if (detail != null) {
                     GroupDetailList(
                         title = detail.name,
@@ -311,7 +326,7 @@ internal fun LibraryMainTab(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = botPad),
                     ) {
-                        items(groups, key = { it.name }) { group ->
+                        items(groups, key = { it.name }, contentType = { "artist-group" }) { group ->
                             val first = group.tracks.first()
                             GroupCardRow(
                                 seed = first.id,
@@ -327,8 +342,10 @@ internal fun LibraryMainTab(
             }
 
             LibrarySubTab.Albums -> {
-                val groups = state.library.albums
-                val detail = selectedAlbum?.let { name -> groups.firstOrNull { it.name == name } }
+                val groups = remember(state.library) { state.library.albums }
+                val detail = remember(selectedAlbum, groups) {
+                    selectedAlbum?.let { name -> groups.firstOrNull { it.name == name } }
+                }
                 if (detail != null) {
                     GroupDetailList(
                         title = detail.name,
@@ -349,7 +366,7 @@ internal fun LibraryMainTab(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = botPad),
                     ) {
-                        items(groups, key = { it.name }) { group ->
+                        items(groups, key = { it.name }, contentType = { "album-group" }) { group ->
                             val first = group.tracks.first()
                             GroupCardRow(
                                 seed = first.id,
@@ -365,17 +382,20 @@ internal fun LibraryMainTab(
             }
 
             LibrarySubTab.Recent -> {
-                val recent = state.library.recentlyPlayed
-                val most = state.library.mostPlayed
+                val recent = remember(state.library) { state.library.recentlyPlayed }
+                val most = remember(state.library) { state.library.mostPlayed }
                 if (recent.isEmpty()) {
                     EmptyStateBox(XIcon.History, "还没有播放记录", "播放任意本地曲目后会自动统计最近播放与听歌排行")
                 } else {
+                    val recentIds = remember(recent) { recent.map { it.id } }
+                    val mostTop = remember(most) { most.take(10) }
+                    val mostIds = remember(mostTop) { mostTop.map { it.id } }
                     LazyColumn(
                         Modifier.weight(1f).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(9.dp),
                         contentPadding = PaddingValues(bottom = botPad),
                     ) {
-                        item(key = "recent-h") {
+                        item(key = "recent-h", contentType = "section-header") {
                             Text(
                                 "最近播放 (${recent.size})",
                                 style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
@@ -384,8 +404,11 @@ internal fun LibraryMainTab(
                                 modifier = Modifier.padding(vertical = 4.dp),
                             )
                         }
-                        val recentIds = recent.map { it.id }
-                        itemsIndexed(recent, key = { _, t -> "rec-${t.id}" }) { idx, track ->
+                        itemsIndexed(
+                            recent,
+                            key = { _, t -> "rec-${t.id}" },
+                            contentType = { _, _ -> "track" },
+                        ) { idx, track ->
                             RichTrackRow(
                                 track = track,
                                 index = idx,
@@ -400,8 +423,8 @@ internal fun LibraryMainTab(
                                 onOpenMenu = { onOpenTrackMenu(track) },
                             )
                         }
-                        if (most.isNotEmpty()) {
-                            item(key = "most-h") {
+                        if (mostTop.isNotEmpty()) {
+                            item(key = "most-h", contentType = "section-header") {
                                 Text(
                                     "听歌排行",
                                     style = MaterialTheme.typography.titleSmall,
@@ -410,8 +433,11 @@ internal fun LibraryMainTab(
                                     modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
                                 )
                             }
-                            val mostIds = most.map { it.id }
-                            itemsIndexed(most.take(10), key = { _, t -> "top-${t.id}" }) { idx, track ->
+                            itemsIndexed(
+                                mostTop,
+                                key = { _, t -> "top-${t.id}" },
+                                contentType = { _, _ -> "track" },
+                            ) { idx, track ->
                                 RichTrackRow(
                                     track = track,
                                     index = idx,
@@ -485,7 +511,7 @@ private fun GroupDetailList(
     onBack: () -> Unit,
     onOpenTrackMenu: (Track) -> Unit,
 ) {
-    val ids = tracks.map { it.id }
+    val ids = remember(tracks) { tracks.map { it.id } }
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(bottom = 10.dp),
@@ -506,7 +532,11 @@ private fun GroupDetailList(
             verticalArrangement = Arrangement.spacedBy(9.dp),
             contentPadding = PaddingValues(bottom = bottomPadding),
         ) {
-            itemsIndexed(tracks, key = { _, t -> "grp-${t.id}" }) { idx, track ->
+            itemsIndexed(
+                tracks,
+                key = { _, t -> "grp-${t.id}" },
+                contentType = { _, _ -> "track" },
+            ) { idx, track ->
                 RichTrackRow(
                     track = track,
                     index = idx,
@@ -567,12 +597,16 @@ internal fun PlaylistsMainTab(
         } else {
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 val cols = if (maxWidth >= 560.dp) 3 else 2
-                val rows = playlists.chunked(cols)
+                val rows = remember(playlists, cols) { playlists.chunked(cols) }
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(bottom = botPad),
                 ) {
-                    itemsIndexed(rows, key = { i, r -> "row-$i-${r.first().id}" }) { _, rowItems ->
+                    itemsIndexed(
+                        rows,
+                        key = { i, r -> "row-$i-${r.first().id}" },
+                        contentType = { _, _ -> "playlist-row" },
+                    ) { _, rowItems ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             rowItems.forEach { playlist ->
                                 GlassSurface(
@@ -725,18 +759,21 @@ internal fun PlaylistDetailView(
         if (playlist.items.isEmpty()) {
             EmptyStateBox(XIcon.AddToPlaylist, "歌单还是空的", "点击上方 + 号从曲库添加喜欢的音频")
         } else {
-            val allTrackIds = playlist.items.map { it.trackId }
+            val allTrackIds = remember(playlist.items) { playlist.items.map { it.trackId } }
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(9.dp),
                 contentPadding = PaddingValues(bottom = botPad),
             ) {
-                itemsIndexed(playlist.items, key = { _, item -> item.id }) { index, item ->
+                itemsIndexed(
+                    playlist.items,
+                    key = { _, item -> item.id },
+                    contentType = { _, _ -> "playlist-item" },
+                ) { index, item ->
                     val track = library.track(item.trackId)
                     val isCurrent = track?.id == currentTrackId && currentTrackId != null
-                    val rowShape = RoundedCornerShape(18.dp)
                     GlassSurface(
-                        shape = rowShape,
+                        shape = TrackRowShape,
                         fill = if (isCurrent) Palette.AccentSoft else Palette.CardBg,
                         liquid = false,
                         elevation = if (isCurrent) 4.dp else 2.dp,
@@ -747,7 +784,7 @@ internal fun PlaylistDetailView(
                                     Modifier.border(
                                         width = 1.dp,
                                         color = Palette.Brand.copy(alpha = if (Palette.IsDark) 0.42f else 0.28f),
-                                        shape = rowShape,
+                                        shape = TrackRowShape,
                                     )
                                 } else {
                                     Modifier
@@ -845,12 +882,16 @@ internal fun PlaylistDetailView(
 
 @Composable
 private fun TrackMetaDurationRow(track: Track, isMissing: Boolean) {
-    val metaText = buildList {
-        if (track.artist.isNotBlank()) add(track.artist)
-        if (track.album.isNotBlank()) add(track.album)
-        if (isEmpty()) add(track.filename)
-    }.joinToString(" · ")
-    val durationText = if (track.durationMs > 0) timestamp(track.durationMs) else null
+    val metaText = remember(track.artist, track.album, track.filename) {
+        buildList {
+            if (track.artist.isNotBlank()) add(track.artist)
+            if (track.album.isNotBlank()) add(track.album)
+            if (isEmpty()) add(track.filename)
+        }.joinToString(" · ")
+    }
+    val durationText = remember(track.durationMs) {
+        if (track.durationMs > 0) timestamp(track.durationMs) else null
+    }
     val metaColor = if (isMissing) Palette.Danger else Palette.TextSecondary
 
     Row(
@@ -899,9 +940,8 @@ internal fun RichTrackRow(
     onOpenMenu: () -> Unit,
 ) {
     // Concentric radii: outer 18dp, vertical padding 9dp -> artwork 9dp.
-    val rowShape = RoundedCornerShape(18.dp)
     GlassSurface(
-        shape = rowShape,
+        shape = TrackRowShape,
         fill = if (isCurrent) Palette.AccentSoft else Palette.CardBg,
         liquid = false,
         elevation = if (isCurrent) 4.dp else 2.dp,
@@ -912,7 +952,7 @@ internal fun RichTrackRow(
                     Modifier.border(
                         width = 1.dp,
                         color = Palette.Brand.copy(alpha = if (Palette.IsDark) 0.42f else 0.28f),
-                        shape = rowShape,
+                        shape = TrackRowShape,
                     )
                 } else {
                     Modifier

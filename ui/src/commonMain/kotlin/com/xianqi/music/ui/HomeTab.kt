@@ -122,7 +122,7 @@ private fun OnlineDiscoverHome(
         contentPadding = contentPadding,
     ) {
         // 1. Clean contextual header
-        item("discover-header") {
+        item("discover-header", contentType = "header") {
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -166,7 +166,7 @@ private fun OnlineDiscoverHome(
         }
 
         // 2. Search pill
-        item("discover-search-pill") {
+        item("discover-search-pill", contentType = "search-pill") {
             GlassSurface(
                 shape = CapsuleShape,
                 liquid = false,
@@ -195,7 +195,7 @@ private fun OnlineDiscoverHome(
         }
 
         // 3. Concentric hero card: outer 24dp, padding 12dp -> artwork 12dp, top-lit hairline rim
-        item("discover-hero") {
+        item("discover-hero", contentType = "hero") {
             val heroShape = RoundedCornerShape(24.dp)
             Box(
                 Modifier
@@ -253,8 +253,8 @@ private fun OnlineDiscoverHome(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            if (mixSongs.isEmpty()) "网易云 · Audius 双源精选"
-                            else "网易云 · Audius · ${mixSongs.size} 首",
+                            if (mixSongs.isEmpty()) "为你精选的歌曲"
+                            else "精选 · ${mixSongs.size} 首",
                             color = Color.White.copy(alpha = 0.78f),
                             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                             maxLines = 1,
@@ -275,7 +275,7 @@ private fun OnlineDiscoverHome(
         }
 
         // 4. Symmetric 3-column chart grid (no horizontal clipping, no rainbow boxes)
-        item("discover-charts") {
+        item("discover-charts", contentType = "charts") {
             Column(
                 Modifier.fillMaxWidth().padding(bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -291,7 +291,7 @@ private fun OnlineDiscoverHome(
         }
 
         // 5. Symmetric 2-column quick cards
-        item("discover-quick") {
+        item("discover-quick", contentType = "quick-cards") {
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 18.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -322,7 +322,7 @@ private fun OnlineDiscoverHome(
         }
 
         // 6. Recommended tracks aligned cleanly to 16dp grid
-        item("discover-mix-header") {
+        item("discover-mix-header", contentType = "section-header") {
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -347,9 +347,9 @@ private fun OnlineDiscoverHome(
         }
 
         if (online.mixBusy && mixSongs.isEmpty()) {
-            items(5, key = { "mix-skel-$it" }) { TrackRowSkeleton() }
+            items(5, key = { "mix-skel-$it" }, contentType = { "skeleton" }) { TrackRowSkeleton() }
         } else if (mixSongs.isEmpty()) {
-            item("discover-mix-empty") {
+            item("discover-mix-empty", contentType = "empty") {
                 GlassSurface(
                     shape = RoundedCornerShape(18.dp),
                     liquid = false,
@@ -376,7 +376,11 @@ private fun OnlineDiscoverHome(
                 }
             }
         } else {
-            itemsIndexed(mixSongs, key = { _, song -> "mix-${song.key}" }) { idx, song ->
+            itemsIndexed(
+                mixSongs,
+                key = { _, song -> "mix-${song.key}" },
+                contentType = { _, _ -> "online-track" },
+            ) { idx, song ->
                 val isCurrent = song.key == online.current?.key
                 OnlineTrackRow(
                     song = song,
@@ -418,6 +422,7 @@ private fun LocalFallbackHome(
                 .toList()
         }
     }
+    val featuredIds = remember(featured) { featured.map { it.id } }
     val startRadio: () -> Unit = {
         if (state.library.tracks.isEmpty()) {
             actions?.importAudio()
@@ -432,7 +437,7 @@ private fun LocalFallbackHome(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item("local-home-header") {
+        item("local-home-header", contentType = "header") {
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -475,7 +480,7 @@ private fun LocalFallbackHome(
             }
         }
 
-        item("local-home-hero") {
+        item("local-home-hero", contentType = "hero") {
             val heroStart = lerp(Palette.BrandSecondary, Color(0xFF0A0D12), 0.72f)
             val heroEnd = lerp(Palette.Brand, Color(0xFF0A0D12), 0.56f)
             val heroShape = RoundedCornerShape(24.dp)
@@ -529,7 +534,7 @@ private fun LocalFallbackHome(
             }
         }
 
-        item("local-home-quick") {
+        item("local-home-quick", contentType = "quick-cards") {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 QuickAccessCard(
                     QuickCardData("我喜欢的音乐", "${state.library.favorites.size} 首", XIcon.HeartFilled, XianqiHeartRed, Color(0x1AE03E52), onOpenFavorites),
@@ -543,7 +548,7 @@ private fun LocalFallbackHome(
         }
 
         if (featured.isNotEmpty()) {
-            item("local-featured") {
+            item("local-featured", contentType = "featured") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("本地精选", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Palette.TextPrimary, modifier = Modifier.weight(1f))
                     GlassChip(text = "全部歌曲", quiet = true, compact = true, onClick = onOpenLibrary)
@@ -554,7 +559,7 @@ private fun LocalFallbackHome(
                 ) {
                     featured.forEachIndexed { index, track ->
                         Column(
-                            Modifier.width(100.dp).tactileClickable { actions?.playTracks(featured.map { it.id }, index) },
+                            Modifier.width(100.dp).tactileClickable { actions?.playTracks(featuredIds, index) },
                         ) {
                             TrackArtwork(track.id, displayTitle(track), coverBitmap(track.id), Modifier.size(100.dp), cornerRadius = 14.dp)
                             Text(displayTitle(track), Modifier.padding(top = 6.dp), style = MaterialTheme.typography.titleSmall, color = Palette.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -565,7 +570,7 @@ private fun LocalFallbackHome(
             }
         }
 
-        item("local-playlists") {
+        item("local-playlists", contentType = "playlists") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("我的歌单", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Palette.TextPrimary, modifier = Modifier.weight(1f))
                 GlassChip(text = "歌手 (${state.library.artists.size})", quiet = true, compact = true, onClick = onOpenArtists)

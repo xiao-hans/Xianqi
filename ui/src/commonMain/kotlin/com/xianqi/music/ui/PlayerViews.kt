@@ -37,6 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -46,6 +48,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -122,15 +127,12 @@ internal fun WidePlayerDock(
     onOpenEffects: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     modifier: Modifier = Modifier,
+    active: Boolean = true,
 ) {
     val song = state.entries.getOrNull(state.index) ?: return
     val currentTrack = state.online.track ?: state.currentTrackId?.let { state.library.track(it) }
     val isFav = state.online.current?.let(state.online.shelf::contains) ?: (currentTrack != null && currentTrack.id in state.library.favoriteIds)
-    var scrubbing by remember(song.id) { mutableStateOf(false) }
-    var scrubFraction by remember(song.id) { mutableFloatStateOf(0f) }
     val safeDuration = state.durationMs.coerceAtLeast(1L)
-    val fraction = if (scrubbing) scrubFraction else (state.positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-    val displayPosMs = (fraction * safeDuration).toLong()
     val isPlaying = state.playRequested && state.stage == Stage.Playing
 
     GlassSurface(
@@ -253,38 +255,13 @@ internal fun WidePlayerDock(
                         onClick = actions::toggleShuffle,
                     )
                 }
-                Row(
-                    Modifier.fillMaxWidth().height(22.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        timestamp(displayPosMs),
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = Palette.TextSecondary,
-                    )
-                    LiquidProgressSlider(
-                        fraction = fraction,
-                        enabled = state.durationMs > 0,
-                        isPlaying = isPlaying,
-                        accentColor = Palette.Brand,
-                        inactiveColor = Palette.TextSecondary.copy(alpha = 0.25f),
-                        height = 20.dp,
-                        onScrubbing = { drag, f ->
-                            scrubbing = drag
-                            scrubFraction = f
-                        },
-                        onSeekCommit = { f ->
-                            actions.seek((f * safeDuration).toLong())
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        timestamp(state.durationMs),
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = Palette.TextSecondary,
-                    )
-                }
+                WideDockProgressRow(
+                    songKey = song.id,
+                    fallbackPositionMs = state.positionMs,
+                    durationMs = state.durationMs,
+                    isPlaying = isPlaying && active,
+                    onSeekCommit = { f -> actions.seek((f * safeDuration).toLong()) },
+                )
             }
 
             // Right: EQ/speed, sleep timer, queue, expand
@@ -338,6 +315,158 @@ internal fun WidePlayerDock(
 }
 
 @Composable
+private fun WideDockProgressRow(
+    songKey: Any?,
+    fallbackPositionMs: Long,
+    durationMs: Long,
+    isPlaying: Boolean,
+    onSeekCommit: (Float) -> Unit,
+) {
+    val positionMs by rememberPlaybackPositionMs(fallbackPositionMs)
+    var scrubbing by remember(songKey) { mutableStateOf(false) }
+    var scrubFraction by remember(songKey) { mutableFloatStateOf(0f) }
+    val safeDuration = durationMs.coerceAtLeast(1L)
+    val fraction = if (scrubbing) scrubFraction else (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    val displayPosMs = (fraction * safeDuration).toLong()
+    val timeStyle = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+
+    Row(
+        Modifier.fillMaxWidth().height(22.dp).graphicsLayer {},
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            timestamp(displayPosMs),
+            style = timeStyle,
+            color = Palette.TextSecondary,
+        )
+        LiquidProgressSlider(
+            fraction = fraction,
+            enabled = durationMs > 0,
+            isPlaying = isPlaying,
+            accentColor = Palette.Brand,
+            inactiveColor = Palette.TextSecondary.copy(alpha = 0.25f),
+            height = 20.dp,
+            onScrubbing = { drag, f ->
+                scrubbing = drag
+                scrubFraction = f
+            },
+            onSeekCommit = { f ->
+                scrubbing = false
+                onSeekCommit(f)
+            },
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            timestamp(durationMs),
+            style = timeStyle,
+            color = Palette.TextSecondary,
+        )
+    }
+}
+
+@Composable
+private fun MiniProgressBar(
+    fallbackPositionMs: Long,
+    durationMs: Long,
+    isPlaying: Boolean,
+    active: Boolean,
+    brandColor: Color,
+    trackBgColor: Color,
+    glowHighlight: Color,
+    modifier: Modifier = Modifier,
+) {
+    val positionMs by rememberPlaybackPositionMs(fallbackPositionMs)
+    val targetProgress =
+        if (durationMs > 0) {
+            (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+    val progress = animateFloatAsState(
+        targetValue = targetProgress,
+        animationSpec = tween(durationMillis = 180, easing = LinearEasing),
+        label = "miniProgress",
+    )
+    val shimmerAnim = remember { Animatable(0f) }
+    LaunchedEffect(isPlaying, active) {
+        if (isPlaying && active) {
+            while (true) {
+                shimmerAnim.snapTo(0f)
+                shimmerAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 2200, easing = LinearEasing),
+                )
+            }
+        } else {
+            shimmerAnim.snapTo(0f)
+        }
+    }
+
+    Spacer(
+        modifier
+            .graphicsLayer {}
+            .drawWithCache {
+                val w = size.width.coerceAtLeast(1f)
+                val progressBrush = Brush.horizontalGradient(
+                    colors = listOf(brandColor.copy(alpha = 0.72f), brandColor),
+                    startX = 0f,
+                    endX = w,
+                )
+                val bandW = (size.width * 0.28f).coerceAtLeast(28f)
+                val shimmerBrush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        glowHighlight.copy(alpha = 0.85f),
+                        Color.Transparent,
+                    ),
+                    startX = 0f,
+                    endX = bandW,
+                )
+                onDrawBehind {
+                    drawRect(color = trackBgColor)
+                    val fillW = size.width * progress.value.coerceIn(0f, 1f)
+                    if (fillW > 0.5f) {
+                        withTransform({
+                            scale(scaleX = fillW / w, scaleY = 1f, pivot = Offset.Zero)
+                        }) {
+                            drawRect(brush = progressBrush, size = Size(w, size.height))
+                        }
+                        if (isPlaying && fillW > 12f) {
+                            val leftEdge = -bandW + (fillW + bandW) * shimmerAnim.value
+                            clipRect(left = 0f, top = 0f, right = fillW, bottom = size.height) {
+                                translate(left = leftEdge) {
+                                    drawRect(
+                                        brush = shimmerBrush,
+                                        size = Size(bandW, size.height),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+    )
+}
+
+@Composable
+private fun MiniTimestamp(
+    fallbackPositionMs: Long,
+    color: Color,
+) {
+    val positionMs by rememberPlaybackPositionMs(fallbackPositionMs)
+    val style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+    Text(
+        timestamp(positionMs),
+        style = style,
+        color = color,
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier.graphicsLayer {},
+    )
+}
+
+@Composable
 internal fun CompactMiniPlayer(
     state: LibraryState,
     actions: LibraryActions,
@@ -345,24 +474,14 @@ internal fun CompactMiniPlayer(
     onExpand: () -> Unit,
     onOpenQueue: () -> Unit,
     modifier: Modifier = Modifier,
+    active: Boolean = true,
 ) {
     val song = state.entries.getOrNull(state.index) ?: return
     val currentTrack = state.online.track ?: state.currentTrackId?.let { state.library.track(it) }
     val isPlaying = state.playRequested && state.stage == Stage.Playing
-    val targetProgress =
-        if (state.durationMs > 0) {
-            (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
-        } else {
-            0f
-        }
-    val progress by animateFloatAsState(
-        targetValue = targetProgress,
-        animationSpec = tween(durationMillis = 180, easing = LinearEasing),
-        label = "miniProgress",
-    )
     val discAngle = remember { Animatable(0f) }
-    LaunchedEffect(isPlaying) {
-        if (isPlaying) {
+    LaunchedEffect(isPlaying, active) {
+        if (isPlaying && active) {
             while (true) {
                 val target = discAngle.value + 360f
                 discAngle.animateTo(
@@ -371,23 +490,6 @@ internal fun CompactMiniPlayer(
                 )
                 discAngle.snapTo(discAngle.value % 360f)
             }
-        }
-    }
-    var shimmerPhase by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying) {
-        if (isPlaying) {
-            val phase = Animatable(0f)
-            while (true) {
-                phase.snapTo(0f)
-                phase.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 2200, easing = LinearEasing),
-                ) {
-                    shimmerPhase = value
-                }
-            }
-        } else {
-            shimmerPhase = 0f
         }
     }
     val brandColor = Palette.Brand
@@ -409,44 +511,22 @@ internal fun CompactMiniPlayer(
                 .tactileClickable(pressedScale = 0.98f, haptic = true, onClick = onExpand),
     ) {
         Box(Modifier.fillMaxSize()) {
-            // Bottom soft shimmering progress bar
-            Canvas(
-                Modifier
+            // Bottom soft shimmering progress bar (isolated leaf + draw-phase shimmer)
+            MiniProgressBar(
+                fallbackPositionMs = state.positionMs,
+                durationMs = state.durationMs,
+                isPlaying = isPlaying,
+                active = active,
+                brandColor = brandColor,
+                trackBgColor = trackBgColor,
+                glowHighlight = glowHighlight,
+                modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp)
                     .height(2.5.dp)
                     .clip(CapsuleShape),
-            ) {
-                drawRect(color = trackBgColor)
-                val fillW = size.width * progress.coerceIn(0f, 1f)
-                if (fillW > 0.5f) {
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(brandColor.copy(alpha = 0.72f), brandColor),
-                            startX = 0f,
-                            endX = fillW,
-                        ),
-                        size = Size(fillW, size.height),
-                    )
-                    if (isPlaying && fillW > 12f) {
-                        val bandW = (size.width * 0.28f).coerceAtLeast(28f)
-                        val center = -bandW * 0.5f + (fillW + bandW) * shimmerPhase
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    glowHighlight.copy(alpha = 0.85f),
-                                    Color.Transparent,
-                                ),
-                                startX = center - bandW * 0.5f,
-                                endX = center + bandW * 0.5f,
-                            ),
-                            size = Size(fillW, size.height),
-                        )
-                    }
-                }
-            }
+            )
             Row(
                 Modifier.fillMaxSize().padding(start = 9.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -498,12 +578,9 @@ internal fun CompactMiniPlayer(
                             color = Palette.TextSecondary.copy(alpha = 0.72f),
                             maxLines = 1,
                         )
-                        Text(
-                            timestamp(state.positionMs),
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        MiniTimestamp(
+                            fallbackPositionMs = state.positionMs,
                             color = Palette.TextSecondary,
-                            maxLines = 1,
-                            softWrap = false,
                         )
                     }
                 }
@@ -548,19 +625,15 @@ internal fun NowPlayingScreen(
     val currentTrack = state.online.track ?: state.currentTrackId?.let { state.library.track(it) }
     val isFav = state.online.current?.let(state.online.shelf::contains) ?: (currentTrack != null && currentTrack.id in state.library.favoriteIds)
     val style = coverStyleFor(currentTrack?.id ?: 0L, currentTrack?.let(::displayTitle) ?: song?.title.orEmpty())
-    val ambientTop by animateColorAsState(lerp(style.primary, Color(0xFF0B0E14), 0.56f), tween(500), label = "ambTop")
-    val ambientMid by animateColorAsState(lerp(style.secondary, Color(0xFF090B10), 0.74f), tween(500), label = "ambMid")
+    val ambientTop = animateColorAsState(lerp(style.primary, Color(0xFF0B0E14), 0.56f), tween(500), label = "ambTop")
+    val ambientMid = animateColorAsState(lerp(style.secondary, Color(0xFF090B10), 0.74f), tween(500), label = "ambMid")
     val ambientBottom = Color(0xFF07090D)
     var viewMode by remember { mutableStateOf(NowPlayingView.Vinyl) }
-    var scrubbing by remember(song?.id) { mutableStateOf(false) }
-    var scrubFraction by remember(song?.id) { mutableFloatStateOf(0f) }
     val safeDuration = state.durationMs.coerceAtLeast(1L)
-    val fraction = if (scrubbing) scrubFraction else (state.positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-    val displayPosMs = (fraction * safeDuration).toLong()
     val isPlaying = state.playRequested && state.stage == Stage.Playing
 
     var showCover by remember { mutableStateOf(true) }
-    val glow by animateColorAsState(
+    val glow = animateColorAsState(
         style.glow.copy(alpha = if (isPlaying) 0.16f else 0.08f),
         tween(800),
         label = "coverGlow",
@@ -570,12 +643,12 @@ internal fun NowPlayingScreen(
             drawRect(ambientBottom)
             drawRect(
                 Brush.verticalGradient(
-                    colors = listOf(ambientTop, ambientMid.copy(alpha = 0.80f), ambientBottom),
+                    colors = listOf(ambientTop.value, ambientMid.value.copy(alpha = 0.80f), ambientBottom),
                 ),
             )
             drawRect(
                 Brush.radialGradient(
-                    colors = listOf(glow, Color.Transparent),
+                    colors = listOf(glow.value, Color.Transparent),
                     center = Offset(size.width * 0.25f, size.height * 0.22f),
                     radius = size.maxDimension * 0.65f,
                 ),
@@ -589,12 +662,15 @@ internal fun NowPlayingScreen(
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
-                .background(ambientBottom)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(ambientTop, ambientMid.copy(alpha = 0.82f), ambientBottom),
-                    ),
-                ).background(Brush.radialGradient(listOf(glow, Color.Transparent)))
+                .drawBehind {
+                    drawRect(ambientBottom)
+                    drawRect(
+                        Brush.verticalGradient(
+                            colors = listOf(ambientTop.value, ambientMid.value.copy(alpha = 0.82f), ambientBottom),
+                        ),
+                    )
+                    drawRect(Brush.radialGradient(listOf(glow.value, Color.Transparent)))
+                }
                 // Click-shield: never let taps pass through to underlying screens.
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -642,7 +718,7 @@ internal fun NowPlayingScreen(
                         val tabHeight = 30.dp
                         val density = LocalDensity.current
                         val stepPx = with(density) { (tabWidth + tabGap).toPx() }
-                        val indicatorIndex by animateFloatAsState(
+                        val indicatorIndex = animateFloatAsState(
                             targetValue = viewMode.ordinal.toFloat(),
                             animationSpec = tween(durationMillis = 280, easing = GlassMotion.MoseSlideEase),
                             label = "viewPillIndicator",
@@ -653,7 +729,7 @@ internal fun NowPlayingScreen(
                                 Modifier
                                     .width(tabWidth)
                                     .height(tabHeight)
-                                    .graphicsLayer { translationX = indicatorIndex * stepPx }
+                                    .graphicsLayer { translationX = indicatorIndex.value * stepPx }
                                     .clip(CapsuleShape)
                                     .background(Color.White.copy(alpha = 0.22f))
                                     .border(0.75.dp, Color.White.copy(alpha = 0.26f), CapsuleShape),
@@ -692,7 +768,7 @@ internal fun NowPlayingScreen(
                     if (state.online.current != null && actions is OnlineActions) {
                         GlassCircleButton(
                             icon = XIcon.SwitchSource,
-                            contentDescription = "换源",
+                            contentDescription = "其他版本",
                             onClick = actions::alternatives,
                             dark = true,
                             tint = fg,
@@ -735,7 +811,7 @@ internal fun NowPlayingScreen(
                                 NowPlayingView.Lyrics -> {
                                     LyricsStage(
                                         track = currentTrack,
-                                        positionMs = state.positionMs,
+                                        fallbackPositionMs = state.positionMs,
                                         fg = fg,
                                         fgMuted = fgMuted,
                                         accent = accent,
@@ -764,20 +840,15 @@ internal fun NowPlayingScreen(
                             verticalArrangement = Arrangement.Center,
                         ) {
                             NowPlayingControlsBlock(
+                                songKey = song?.id,
                                 songTitle = currentTrack?.let(::displayTitle) ?: song?.title ?: "当前没有播放曲目",
                                 currentTrack = currentTrack,
                                 isFav = isFav,
                                 state = state,
-                                fraction = fraction,
-                                displayPosMs = displayPosMs,
                                 isPlaying = isPlaying,
                                 fg = fg,
                                 fgMuted = fgMuted,
                                 accent = accent,
-                                onScrubbing = { d, f ->
-                                    scrubbing = d
-                                    scrubFraction = f
-                                },
                                 onSeekCommit = { f -> actions.seek((f * safeDuration).toLong()) },
                                 actions = actions,
                                 onOpenAddToPlaylist = onOpenAddToPlaylist,
@@ -795,11 +866,8 @@ internal fun NowPlayingScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         if (viewMode == NowPlayingView.Lyrics) {
-                            val headerSubtitle =
-                                listOfNotNull(
-                                    currentTrack?.artist?.ifBlank { "未知艺人" } ?: state.online.playingSource,
-                                    state.online.current?.source?.label,
-                                ).joinToString(" · ").ifBlank { "本地音频" }
+                            val headerSubtitle = currentTrack?.artist?.ifBlank { "未知艺人" }
+                                ?: state.online.playingSource ?: "本地音频"
                             // Centered minimal header above immersive lyrics
                             AnimatedContent(
                                 targetState = Triple(currentTrack?.id ?: song?.id, activeTitle, headerSubtitle),
@@ -893,7 +961,7 @@ internal fun NowPlayingScreen(
                                 NowPlayingView.Lyrics -> {
                                     LyricsStage(
                                         track = currentTrack,
-                                        positionMs = state.positionMs,
+                                        fallbackPositionMs = state.positionMs,
                                         fg = fg,
                                         fgMuted = fgMuted,
                                         accent = accent,
@@ -924,20 +992,15 @@ internal fun NowPlayingScreen(
                             onToggleLyrics = {
                                 viewMode = if (viewMode == NowPlayingView.Lyrics) NowPlayingView.Vinyl else NowPlayingView.Lyrics
                             },
+                            songKey = song?.id,
                             songTitle = activeTitle,
                             currentTrack = currentTrack,
                             isFav = isFav,
                             state = state,
-                            fraction = fraction,
-                            displayPosMs = displayPosMs,
                             isPlaying = isPlaying,
                             fg = fg,
                             fgMuted = fgMuted,
                             accent = accent,
-                            onScrubbing = { d, f ->
-                                scrubbing = d
-                                scrubFraction = f
-                            },
                             onSeekCommit = { f -> actions.seek((f * safeDuration).toLong()) },
                             actions = actions,
                             onOpenAddToPlaylist = onOpenAddToPlaylist,
@@ -1136,21 +1199,110 @@ private fun toggleLike(state: LibraryState, actions: LibraryActions, track: Trac
 }
 
 @Composable
+private fun LyricsPreviewLine(
+    track: Track,
+    fallbackPositionMs: Long,
+    scrubPositionMs: State<Long?>,
+    isOnline: Boolean,
+    lyricsVisible: Boolean,
+    onToggleLyrics: () -> Unit,
+    actions: LibraryActions,
+) {
+    val lyrics = remember(track.id, track.lyrics) { LrcParser.parse(track.lyrics) }
+    val positionState = rememberPlaybackPositionMs(fallbackPositionMs)
+    val activeIdx by remember(lyrics, track.lyricsOffsetMs, positionState, scrubPositionMs) {
+        derivedStateOf {
+            if (lyrics.isSynced) {
+                LrcParser.activeIndex(lyrics, scrubPositionMs.value ?: positionState.value, track.lyricsOffsetMs)
+            } else {
+                -1
+            }
+        }
+    }
+    val line = if (lyrics.isSynced) lyrics.lines.getOrNull(activeIdx) else null
+    Text(
+        when {
+            line != null -> line.text
+            lyrics.lines.isEmpty() && isOnline -> "暂无在线歌词"
+            lyrics.lines.isEmpty() -> "歌词未关联 · 点击导入"
+            else -> "点击查看歌词"
+        },
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clickable {
+                    if (!lyricsVisible && lyrics.lines.isEmpty() && !isOnline) {
+                        actions.importLyrics(track.id)
+                    } else {
+                        onToggleLyrics()
+                    }
+                }.padding(top = 10.dp, bottom = 6.dp),
+        color = Color.White.copy(alpha = 0.76f),
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        style = MaterialTheme.typography.bodyMedium,
+    )
+}
+
+@Composable
+private fun NowPlayingSeekSection(
+    songKey: Any?,
+    fallbackPositionMs: Long,
+    durationMs: Long,
+    isPlaying: Boolean,
+    fgMuted: Color,
+    scrubPositionMs: MutableState<Long?>,
+    onSeekCommit: (Float) -> Unit,
+) {
+    val positionMs by rememberPlaybackPositionMs(fallbackPositionMs)
+    var scrubbing by remember(songKey) { mutableStateOf(false) }
+    var scrubFraction by remember(songKey) { mutableFloatStateOf(0f) }
+    val safeDuration = durationMs.coerceAtLeast(1L)
+    val fraction = if (scrubbing) scrubFraction else (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    val displayPosMs = (fraction * safeDuration).toLong()
+    val timeStyle = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+
+    Column(Modifier.fillMaxWidth().graphicsLayer {}) {
+        LiquidProgressSlider(
+            fraction = fraction,
+            enabled = durationMs > 0,
+            isPlaying = isPlaying,
+            accentColor = Color.White.copy(alpha = 0.92f),
+            inactiveColor = Color.White.copy(alpha = 0.20f),
+            height = 28.dp,
+            onScrubbing = { dragging, f ->
+                scrubbing = dragging
+                scrubFraction = f
+                scrubPositionMs.value = if (dragging) (f * safeDuration).toLong() else null
+            },
+            onSeekCommit = { f ->
+                scrubbing = false
+                scrubPositionMs.value = null
+                onSeekCommit(f)
+            },
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(timestamp(displayPosMs), color = fgMuted, style = timeStyle)
+            Text(timestamp(durationMs), color = fgMuted, style = timeStyle)
+        }
+    }
+}
+
+@Composable
 private fun NowPlayingControlsBlock(
     showHeaderBlock: Boolean = true,
     lyricsVisible: Boolean = false,
     onToggleLyrics: (() -> Unit)? = null,
+    songKey: Any?,
     songTitle: String,
     currentTrack: Track?,
     isFav: Boolean,
     state: LibraryState,
-    fraction: Float,
-    displayPosMs: Long,
     isPlaying: Boolean,
     fg: Color,
     fgMuted: Color,
     accent: Color,
-    onScrubbing: (Boolean, Float) -> Unit,
     onSeekCommit: (Float) -> Unit,
     actions: LibraryActions,
     onOpenAddToPlaylist: (Track) -> Unit,
@@ -1158,11 +1310,12 @@ private fun NowPlayingControlsBlock(
     onOpenEffects: () -> Unit,
     onOpenQueue: () -> Unit,
 ) {
+    val scrubPositionMs = remember(songKey) { mutableStateOf<Long?>(null) }
     if (showHeaderBlock) {
         val subtitle =
             listOfNotNull(
                 currentTrack?.artist?.ifBlank { "未知艺人" } ?: state.online.playingSource,
-                state.online.current?.source?.label ?: currentTrack?.album?.takeIf { it.isNotBlank() },
+                currentTrack?.album?.takeIf { it.isNotBlank() },
             ).joinToString(" · ").ifBlank { "请先从曲库选择音频" }
         AnimatedContent(
             targetState = Triple(currentTrack?.id ?: 0L, songTitle, subtitle),
@@ -1204,7 +1357,7 @@ private fun NowPlayingControlsBlock(
     when (state.stage) {
         Stage.Failed -> {
             Text(
-                if (state.online.current == null) "无法播放，请检查文件和访问权限。" else "当前来源不可用，请尝试其他版本",
+                if (state.online.current == null) "无法播放，请检查文件和访问权限。" else "暂时无法播放，请尝试其他版本",
                 color = Color(0xFFFF9AA2),
                 style = MaterialTheme.typography.bodySmall,
                 textAlign = TextAlign.Center,
@@ -1228,35 +1381,14 @@ private fun NowPlayingControlsBlock(
     }
 
     if (showHeaderBlock && onToggleLyrics != null && currentTrack != null) {
-        val lyrics = remember(currentTrack.lyrics) { LrcParser.parse(currentTrack.lyrics) }
-        val line =
-            if (lyrics.isSynced) {
-                lyrics.lines.getOrNull(LrcParser.activeIndex(lyrics, displayPosMs, currentTrack.lyricsOffsetMs))
-            } else {
-                null
-            }
-        Text(
-            when {
-                line != null -> line.text
-                lyrics.lines.isEmpty() && state.online.current != null -> "暂无在线歌词"
-                lyrics.lines.isEmpty() -> "歌词未关联 · 点击导入"
-                else -> "点击查看歌词"
-            },
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        if (!lyricsVisible && lyrics.lines.isEmpty() && state.online.current == null) {
-                            actions.importLyrics(currentTrack.id)
-                        } else {
-                            onToggleLyrics()
-                        }
-                    }.padding(top = 10.dp, bottom = 6.dp),
-            color = Color.White.copy(alpha = 0.76f),
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.bodyMedium,
+        LyricsPreviewLine(
+            track = currentTrack,
+            fallbackPositionMs = state.positionMs,
+            scrubPositionMs = scrubPositionMs,
+            isOnline = state.online.current != null,
+            lyricsVisible = lyricsVisible,
+            onToggleLyrics = onToggleLyrics,
+            actions = actions,
         )
     }
     // Symmetric 5-column one-handed utility bar
@@ -1315,28 +1447,15 @@ private fun NowPlayingControlsBlock(
         PlayerShortcut(XIcon.QueueList, "队列", fg.copy(alpha = 0.90f), Modifier.weight(1f), onClick = onOpenQueue)
     }
 
-    LiquidProgressSlider(
-        fraction = fraction,
-        enabled = state.durationMs > 0,
+    NowPlayingSeekSection(
+        songKey = songKey,
+        fallbackPositionMs = state.positionMs,
+        durationMs = state.durationMs,
         isPlaying = isPlaying,
-        accentColor = Color.White.copy(alpha = 0.92f),
-        inactiveColor = Color.White.copy(alpha = 0.20f),
-        height = 28.dp,
-        onScrubbing = onScrubbing,
+        fgMuted = fgMuted,
+        scrubPositionMs = scrubPositionMs,
         onSeekCommit = onSeekCommit,
     )
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(
-            timestamp(displayPosMs),
-            color = fgMuted,
-            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-        )
-        Text(
-            timestamp(state.durationMs),
-            color = fgMuted,
-            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-        )
-    }
 
     Spacer(Modifier.height(14.dp))
     Row(
@@ -1431,7 +1550,7 @@ private fun PlayerShortcut(
 @Composable
 private fun LyricsStage(
     track: Track?,
-    positionMs: Long,
+    fallbackPositionMs: Long,
     fg: Color,
     fgMuted: Color,
     accent: Color,
@@ -1442,7 +1561,16 @@ private fun LyricsStage(
         return
     }
     val parsed = remember(track.id, track.lyrics) { LrcParser.parse(track.lyrics) }
-    val activeIdx = if (parsed.isSynced) LrcParser.activeIndex(parsed, positionMs, track.lyricsOffsetMs) else -1
+    val positionState = rememberPlaybackPositionMs(fallbackPositionMs)
+    val activeIdx by remember(parsed, track.lyricsOffsetMs, positionState) {
+        derivedStateOf {
+            if (parsed.isSynced) {
+                LrcParser.activeIndex(parsed, positionState.value, track.lyricsOffsetMs)
+            } else {
+                -1
+            }
+        }
+    }
     if (track.id < 0 && parsed.lines.isEmpty()) {
         Text("暂无在线歌词", color = fgMuted)
         return
@@ -1476,17 +1604,20 @@ private fun LyricsStage(
                     .weight(1f)
                     .fillMaxWidth()
                     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                    .drawWithContent {
-                        drawContent()
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                0.12f to Color.Black,
-                                0.86f to Color.Black,
-                                1f to Color.Transparent,
-                            ),
-                            blendMode = BlendMode.DstIn,
+                    .drawWithCache {
+                        val fadeBrush = Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.12f to Color.Black,
+                            0.86f to Color.Black,
+                            1f to Color.Transparent,
                         )
+                        onDrawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = fadeBrush,
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
                     },
             ) {
                 LazyColumn(
@@ -1501,19 +1632,23 @@ private fun LyricsStage(
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    itemsIndexed(parsed.lines, key = { i, line -> "$i-${line.timeMs}" }) { i, line ->
+                    itemsIndexed(
+                        parsed.lines,
+                        key = { i, line -> "$i-${line.timeMs}" },
+                        contentType = { _, _ -> "lyric-line" },
+                    ) { i, line ->
                         val isActive = i == activeIdx
                         val hasFocus = parsed.isSynced && activeIdx >= 0
                         val distanceNorm = if (hasFocus) (abs(i - activeIdx).toFloat() / 4f).coerceIn(0f, 1f) else 0f
                         val falloff = 1f - (1f - distanceNorm) * (1f - distanceNorm)
                         val targetScale = if (hasFocus) 1.0f - 0.10f * falloff else 0.96f
                         val targetAlpha = if (hasFocus) 1.0f - 0.74f * falloff else 0.84f
-                        val lineScale by animateFloatAsState(
+                        val lineScale = animateFloatAsState(
                             targetValue = targetScale,
                             animationSpec = tween(durationMillis = 280, easing = GlassMotion.MoseSlideEase),
                             label = "lyricScale",
                         )
-                        val lineAlpha by animateFloatAsState(
+                        val lineAlpha = animateFloatAsState(
                             targetValue = targetAlpha,
                             animationSpec = tween(durationMillis = 280, easing = GlassMotion.MoseSlideEase),
                             label = "lyricAlpha",
@@ -1529,9 +1664,9 @@ private fun LyricsStage(
                                 Modifier
                                     .fillMaxWidth()
                                     .graphicsLayer {
-                                        scaleX = lineScale
-                                        scaleY = lineScale
-                                        alpha = lineAlpha
+                                        scaleX = lineScale.value
+                                        scaleY = lineScale.value
+                                        alpha = lineAlpha.value
                                     }
                                     .clip(RoundedCornerShape(14.dp))
                                     .tactileClickable(enabled = parsed.isSynced, pressedScale = 0.97f, haptic = true) {

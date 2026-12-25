@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -41,21 +42,26 @@ internal fun SearchTab(
     onLocalSearchInputChange: (String) -> Unit,
     coverBitmap: (Long) -> ImageBitmap?,
     onOpenChart: (Chart) -> Unit,
-    onOpenSourcesConfig: () -> Unit,
     onOpenLocalLibrary: () -> Unit,
     onOpenTrackMenu: (Track) -> Unit,
 ) {
     val onlineActions = actions as? OnlineActions
-    var onlineMode by remember(onlineActions != null) { mutableStateOf(onlineActions != null) }
+    val native = LocalNativeCatalog.current
+    val search: SearchActions? = onlineActions ?: native
+    var onlineMode by remember(search != null) { mutableStateOf(search != null) }
+    var nativeQuery by remember { mutableStateOf("") }
+    val nativeFiles = remember(native?.library, nativeQuery, onlineMode) {
+        if (onlineMode) emptyList() else native?.library?.search(nativeQuery).orEmpty()
+    }
     val focus = LocalFocusManager.current
     val isPlayingNow = state.playRequested && state.stage == Stage.Playing
-    val builtInSources = remember { MusicSource.entries.filter { it.builtIn } }
+    val localResultIds = remember(state.results) { state.results.map { it.id } }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
     ) {
-        item("search-header") {
+        item("search-header", contentType = "header") {
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -68,9 +74,12 @@ internal fun SearchTab(
                     color = Palette.TextPrimary,
                     modifier = Modifier.weight(1f),
                 )
-                if (onlineActions != null) {
+                if (native != null) {
+                    GlassChip("导入音频", compact = true, onClick = native::pick)
+                }
+                if (search != null) {
                     LiquidSegmentedControl(
-                        items = listOf("在线", "本地"),
+                        items = listOf("综合", "本地"),
                         selectedIndex = if (onlineMode) 0 else 1,
                         onSelect = { onlineMode = it == 0 },
                         height = 36.dp,
@@ -80,9 +89,82 @@ internal fun SearchTab(
             }
         }
 
-        if (onlineMode && onlineActions != null) {
+        if (native?.pickerError == true) {
+            item("picker-error") { Text("无法读取所选音频", color = Palette.TextSecondary) }
+        }
+        if (native != null && native.activeTitle != null) {
+            item("native-playback") {
+                Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            listOfNotNull(native.activeTitle, native.playback.label.takeIf(String::isNotEmpty))
+                                .joinToString(" · "),
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            color = Palette.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (native.lyrics.lines.isNotEmpty()) {
+                            GlassChip(
+                                if (native.lyricsExpanded) "收起歌词" else "歌词",
+                                compact = true,
+                                modifier = Modifier.padding(end = 6.dp),
+                            ) { native.toggleLyrics() }
+                        }
+                        GlassChip(
+                            when (native.playback) {
+                                NativeCatalog.Playback.Playing -> "暂停"
+                                NativeCatalog.Playback.Loading -> "加载中"
+                                else -> "播放"
+                            },
+                            compact = true,
+                        ) { native.toggleActive() }
+                    }
+                    if (native.lyrics.lines.isNotEmpty()) {
+                        val activeIdx = native.activeLyricIndex
+                        if (native.lyricsExpanded) {
+                            GlassSurface(
+                                shape = RoundedCornerShape(14.dp),
+                                liquid = false,
+                                elevation = 1.dp,
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            ) {
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 180.dp)
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    native.lyrics.lines.forEachIndexed { idx, line ->
+                                        val isActive = idx == activeIdx
+                                        Text(
+                                            line.text,
+                                            color = if (isActive) Palette.Brand else Palette.TextSecondary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (native.currentLyricLine.isNotBlank()) {
+                            Text(
+                                native.currentLyricLine,
+                                color = Palette.TextSecondary,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (onlineMode && search != null) {
             val online = state.online
-            item("online-search-bar") {
+            item("online-search-bar", contentType = "search-bar") {
                 Column(
                     Modifier.fillMaxWidth().padding(bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -94,17 +176,17 @@ internal fun SearchTab(
                     ) {
                         GlassTextField(
                             value = online.query,
-                            onValueChange = onlineActions::updateOnlineQuery,
-                            placeholder = "搜索在线歌曲、歌手或关键词",
+                            onValueChange = search::updateOnlineQuery,
+                            placeholder = "搜索歌曲、歌手或专辑",
                             leadingIcon = XIcon.Search,
                             trailingIcon = if (online.query.isNotEmpty()) XIcon.Close else null,
                             onTrailingClick = {
-                                onlineActions.updateOnlineQuery("")
+                                search.updateOnlineQuery("")
                                 focus.clearFocus()
                             },
                             onSearch = {
                                 focus.clearFocus()
-                                onlineActions.searchOnline()
+                                search.searchOnline()
                             },
                             modifier = Modifier.weight(1f),
                         )
@@ -113,46 +195,9 @@ internal fun SearchTab(
                             height = 44.dp,
                             onClick = {
                                 focus.clearFocus()
-                                onlineActions.searchOnline()
+                                search.searchOnline()
                             },
                         )
-                    }
-
-                    // Symmetric 3-way segmented source selector
-                    val segIndex = builtInSources.indexOf(online.source).takeIf { it >= 0 } ?: 0
-                    LiquidSegmentedControl(
-                        items = builtInSources.map { it.label },
-                        selectedIndex = segIndex,
-                        onSelect = { idx ->
-                            onlineActions.configure(builtInSources[idx])
-                            if (online.query.isNotBlank()) onlineActions.searchOnline()
-                        },
-                        height = 36.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    if (!online.source.builtIn) {
-                        GlassSurface(
-                            shape = RoundedCornerShape(12.dp),
-                            liquid = false,
-                            elevation = 0.dp,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    "当前扩展源：${online.source.label}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Palette.TextSecondary,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                GlassChip("恢复内置", compact = true) {
-                                    onlineActions.configure(MusicSource.All)
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -161,7 +206,7 @@ internal fun SearchTab(
             val searchPending = isOnlineSearchPending(online)
             if (showingSuggestions) {
                 if (online.searchMessage.isNotBlank()) {
-                    item("search-suggestion-message") {
+                    item("search-suggestion-message", contentType = "message") {
                         Text(
                             online.searchMessage,
                             style = MaterialTheme.typography.bodySmall,
@@ -172,7 +217,7 @@ internal fun SearchTab(
                     }
                 }
                 if (online.recentQueries.isNotEmpty()) {
-                    item("search-recent") {
+                    item("search-recent", contentType = "recent-queries") {
                         Column(
                             Modifier.fillMaxWidth().padding(bottom = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -189,7 +234,7 @@ internal fun SearchTab(
                                     text = "清空",
                                     quiet = true,
                                     compact = true,
-                                    onClick = onlineActions::clearRecentQueries,
+                                    onClick = search::clearRecentQueries,
                                 )
                             }
                             Row(
@@ -202,7 +247,7 @@ internal fun SearchTab(
                                         compact = true,
                                         onClick = {
                                             focus.clearFocus()
-                                            onlineActions.searchOnline(term)
+                                            search.searchOnline(term)
                                         },
                                     )
                                 }
@@ -211,7 +256,7 @@ internal fun SearchTab(
                     }
                 }
 
-                item("search-hot-terms") {
+                item("search-hot-terms", contentType = "hot-terms") {
                     Column(
                         Modifier.fillMaxWidth().padding(bottom = 18.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -237,7 +282,7 @@ internal fun SearchTab(
                                             .height(38.dp)
                                             .tactileClickable(pressedScale = 0.96f, haptic = true) {
                                                 focus.clearFocus()
-                                                onlineActions.searchOnline(term)
+                                                search.searchOnline(term)
                                             },
                                     ) {
                                         Box(Modifier.fillMaxSize().padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
@@ -257,7 +302,11 @@ internal fun SearchTab(
                     }
                 }
 
-                item("search-charts") {
+                if (native != null) {
+                    itemsIndexed(state.library.tracks, key = { _, track -> "file-${track.id}" }) { _, track ->
+                        NativeResultRow(track.title, track.artist, track, native)
+                    }
+                } else item("search-charts", contentType = "charts") {
                     Column(
                         Modifier.fillMaxWidth().padding(bottom = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -270,36 +319,30 @@ internal fun SearchTab(
                                 color = Palette.TextPrimary,
                                 modifier = Modifier.weight(1f),
                             )
-                            GlassChip(
-                                text = "扩展源配置",
-                                quiet = true,
-                                compact = true,
-                                onClick = onOpenSourcesConfig,
-                            )
                         }
                         SymmetricChartGrid(onOpenChart = onOpenChart)
                     }
                 }
             } else if (online.searchBusy) {
-                items(6, key = { "search-skel-$it" }) { TrackRowSkeleton() }
+                items(6, key = { "search-skel-$it" }, contentType = { "skeleton" }) { TrackRowSkeleton() }
             } else if (searchPending) {
-                item("search-pending") {
+                item("search-pending", contentType = "empty") {
                     EmptyStateBox(
                         icon = XIcon.Search,
                         title = "点击「搜索」开始查找",
-                        subtitle = "或按键盘回车查询在线曲库",
+                        subtitle = "按回车也可以搜索",
                     )
                 }
             } else if (online.searchSongs.isEmpty()) {
-                item("search-empty") {
+                item("search-empty", contentType = "empty") {
                     EmptyStateBox(
                         icon = XIcon.Search,
                         title = "未找到匹配曲目",
-                        subtitle = online.searchMessage.ifBlank { "点击「搜索」发起查询，或换个音源试试" },
+                        subtitle = online.searchMessage.ifBlank { "试试其他歌名或歌手" },
                     )
                 }
             } else {
-                item("search-results-header") {
+                item("search-results-header", contentType = "section-header") {
                     Row(
                         Modifier.fillMaxWidth().padding(bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -319,18 +362,45 @@ internal fun SearchTab(
                                 )
                             }
                         }
-                        if (online.source != MusicSource.Youtube) {
+                        val firstPlayable = online.searchSongs.indexOfFirst { it.source != MusicSource.Youtube }
+                        if (firstPlayable >= 0 && onlineActions != null) {
                             GlassChip(
                                 text = "播放全部",
                                 selected = true,
                                 accentSelected = true,
                                 compact = true,
-                                onClick = { onlineActions.playOnlineQueue(online.searchSongs, 0) },
+                                onClick = { onlineActions.playOnlineQueue(online.searchSongs, firstPlayable) },
                             )
                         }
                     }
                 }
-                itemsIndexed(online.searchSongs, key = { _, song -> "sr-${song.key}" }) { idx, song ->
+                itemsIndexed(
+                    online.searchSongs,
+                    key = { _, song -> "sr-${song.key}" },
+                    contentType = { _, _ -> "online-track" },
+                ) { idx, song ->
+                    val localId = song.libraryId
+                    if (onlineActions == null) {
+                        if (native != null) NativeResultRow(song.title, song.artist, localId?.let(state.library::track), native, song)
+                        return@itemsIndexed
+                    }
+                    if (localId != null) {
+                        val track = state.library.track(localId) ?: return@itemsIndexed
+                        val current = state.currentTrackId == localId
+                        RichTrackRow(
+                            track = track,
+                            index = idx,
+                            isCurrent = current,
+                            isPlaying = current && isPlayingNow,
+                            isFavorite = localId in state.library.favoriteIds,
+                            isMissing = localId in state.missingTrackIds,
+                            coverBitmap = coverBitmap(localId),
+                            actions = actions,
+                            onClick = { onlineActions.playOnlineQueue(online.searchSongs, idx) },
+                            onOpenMenu = { onOpenTrackMenu(track) },
+                        )
+                        return@itemsIndexed
+                    }
                     val isCurrent = song.key == online.current?.key
                     OnlineTrackRow(
                         song = song,
@@ -344,8 +414,28 @@ internal fun SearchTab(
                     )
                 }
             }
+        } else if (native != null) {
+            item("file-search") {
+                GlassTextField(
+                    value = nativeQuery,
+                    onValueChange = { nativeQuery = it },
+                    placeholder = "搜索已导入的音频",
+                    leadingIcon = XIcon.Search,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                )
+            }
+            val files = nativeFiles
+            if (files.isEmpty()) {
+                item("file-empty") {
+                    Text(if (native.library.tracks.isEmpty()) "从文件中选择音频以开始播放" else "没有匹配的歌曲",
+                        color = Palette.TextSecondary)
+                }
+            }
+            itemsIndexed(files, key = { _, track -> "local-${track.id}" }) { _, track ->
+                NativeResultRow(track.title, track.artist, track, native)
+            }
         } else {
-            item("local-search-bar") {
+            item("local-search-bar", contentType = "search-bar") {
                 GlassTextField(
                     value = localSearchInput,
                     onValueChange = onLocalSearchInputChange,
@@ -360,7 +450,7 @@ internal fun SearchTab(
                 )
             }
             if (localSearchInput.isBlank()) {
-                item("local-search-hint") {
+                item("local-search-hint", contentType = "empty") {
                     GlassSurface(
                         shape = RoundedCornerShape(18.dp),
                         liquid = false,
@@ -384,18 +474,21 @@ internal fun SearchTab(
                     }
                 }
             } else if (localSearchInput != state.query) {
-                items(4, key = { "local-skel-$it" }) { TrackRowSkeleton() }
+                items(4, key = { "local-skel-$it" }, contentType = { "skeleton" }) { TrackRowSkeleton() }
             } else if (state.results.isEmpty()) {
-                item("local-search-empty") {
+                item("local-search-empty", contentType = "empty") {
                     EmptyStateBox(
                         icon = XIcon.Search,
                         title = "没有匹配的本地歌曲",
-                        subtitle = "换个关键词试试，或切换到「在线」搜索",
+                        subtitle = "换个关键词试试，或切换到「综合」搜索",
                     )
                 }
             } else {
-                val ids = state.results.map { it.id }
-                itemsIndexed(state.results, key = { _, track -> "local-sr-${track.id}" }) { index, track ->
+                itemsIndexed(
+                    state.results,
+                    key = { _, track -> "local-sr-${track.id}" },
+                    contentType = { _, _ -> "local-track" },
+                ) { index, track ->
                     RichTrackRow(
                         track = track,
                         index = index,
@@ -407,12 +500,54 @@ internal fun SearchTab(
                         actions = actions,
                         onClick = {
                             focus.clearFocus()
-                            actions?.playTracks(ids, index)
+                            actions?.playTracks(localResultIds, index)
                         },
                         onOpenMenu = { onOpenTrackMenu(track) },
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun NativeResultRow(
+    title: String,
+    artist: String,
+    track: Track?,
+    catalog: NativeCatalog,
+    song: OnlineSong? = null,
+) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            val aliasColor = Palette.TextSecondary
+            val alias = song?.alias.orEmpty()
+            val displayTitle = remember(title, alias, aliasColor) {
+                formattedSongTitle(title, alias, aliasColor)
+            }
+            Text(displayTitle, color = Palette.TextPrimary, style = MaterialTheme.typography.titleSmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(artist.ifBlank { "未知艺人" }, color = Palette.TextSecondary,
+                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (track != null) {
+            val isCurrent = catalog.selected == track && catalog.selectedSong == null
+            val label = when {
+                isCurrent && catalog.playback == NativeCatalog.Playback.Playing -> "暂停"
+                isCurrent && catalog.playback == NativeCatalog.Playback.Loading -> "加载中"
+                else -> "播放"
+            }
+            GlassChip(label, compact = true) { catalog.play(track) }
+        } else if (song != null && song.source != MusicSource.Youtube) {
+            val isCurrent = catalog.selected == null && catalog.selectedSong?.key == song.key
+            val label = when {
+                isCurrent && catalog.playback == NativeCatalog.Playback.Playing -> "暂停"
+                isCurrent && catalog.playback == NativeCatalog.Playback.Loading -> "加载中"
+                else -> "播放"
+            }
+            GlassChip(label, compact = true) { catalog.playSong(song) }
+        } else {
+            Text("仅曲目信息", style = MaterialTheme.typography.labelSmall, color = Palette.TextSecondary)
         }
     }
 }

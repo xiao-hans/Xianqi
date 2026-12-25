@@ -1,10 +1,21 @@
 package com.xianqi.music.ui
 
+import androidx.compose.runtime.*
 import com.xianqi.music.library.Library
 import com.xianqi.music.library.LibraryEdit
 import com.xianqi.music.library.Track
 import com.xianqi.music.player.*
+import kotlinx.coroutines.flow.StateFlow
 
+val LocalPlaybackPositionMs = compositionLocalOf<StateFlow<Long>?> { null }
+
+@Composable
+internal fun rememberPlaybackPositionMs(fallbackMs: Long): State<Long> {
+    val flow = LocalPlaybackPositionMs.current
+    return if (flow != null) flow.collectAsState() else rememberUpdatedState(fallbackMs)
+}
+
+@Immutable
 data class LibraryState(
     val online: OnlineState = OnlineState(),
     val library: Library = Library(),
@@ -132,7 +143,7 @@ internal fun sleepTimerBadge(state: SleepTimerState): String = when (state.optio
 
 internal fun localDiagnosticsText(state: LibraryState): String = buildString {
     appendLine("版本：${state.appVersion}")
-    appendLine("在线源：网易云 / Audius（内置直连）")
+    appendLine("搜索范围：已导入曲库与在线歌曲")
     appendLine("在线收藏：${state.online.shelf.likedSongs.size} 首 · 在线歌单：${state.online.shelf.customPlaylistNames.size} 个")
     appendLine("本地曲库：${state.library.tracks.size} 首 · 总时长 ${formatTotalDuration(state.library.totalDurationMs)}")
     appendLine("本地收藏：${state.library.favorites.size} 首 · 本地歌单：${state.library.playlists.size} 个")

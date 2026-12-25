@@ -8,10 +8,12 @@
     ],
     "deliveryWithInstall": true,
     "installationFree": false,
+    "requestPermissions": [{ "name": "ohos.permission.INTERNET" }],
     "pages": "$profile:main_pages",
     "abilities": [
       {
         "name": "EntryAbility",
+        "launchType": "singleton",
         "srcEntry": "./ets/entryability/EntryAbility.ets",
         "icon": "$media:icon",
         "startWindowIcon": "$media:icon",

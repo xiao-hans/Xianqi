@@ -110,6 +110,7 @@ fun GlassPage(
     backdropColor: Color = Palette.AppBg,
     overlay: @Composable BoxScope.() -> Unit,
     content: @Composable BoxScope.() -> Unit,
+    captureBackdrop: Boolean = true,
 ) {
     val isDark = Palette.IsDark
     val accent = Palette.Brand
@@ -119,7 +120,7 @@ fun GlassPage(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .layerBackdrop(pageBackdrop)
+                .then(if (captureBackdrop) Modifier.layerBackdrop(pageBackdrop) else Modifier)
                 .cachedPageAtmosphere(isDark, accent),
         ) {
             CompositionLocalProvider(LocalGlassInSampledContent provides true) {
@@ -127,7 +128,7 @@ fun GlassPage(
             }
         }
         CompositionLocalProvider(
-            LocalBackdrop provides pageBackdrop,
+            LocalBackdrop provides if (captureBackdrop) pageBackdrop else NoopBackdrop,
             LocalGlassInSampledContent provides false,
         ) {
             overlay()

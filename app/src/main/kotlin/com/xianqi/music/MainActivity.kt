@@ -31,7 +31,13 @@ import com.xianqi.music.ui.MusicSource
 import com.xianqi.music.ui.LibraryScreen
 import com.xianqi.music.ui.LibraryState
 import com.xianqi.music.ui.useLightSystemBarIcons
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity(), LibraryActions, OnlineActions {
     private val openExternalUri: (Uri) -> Unit = { uri ->
@@ -62,7 +68,11 @@ class MainActivity : ComponentActivity(), LibraryActions, OnlineActions {
     private var controls by mutableStateOf<PlaybackService.Controls?>(null)
     private var pending = emptyList<Uri>()
     private var pendingLyricsTrackId: Long? = null
-    private val bitmapCache = LruCache<String, ImageBitmap>(32)
+    private val bitmapCache = LruCache<String, ImageBitmap>(96)
+    private val missingCovers = LruCache<String, Boolean>(64)
+    private val coverVersions = mutableStateMapOf<String, Int>()
+    private val coverInFlight = mutableSetOf<String>()
+    private val coverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val backEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val backCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
@@ -117,32 +127,76 @@ class MainActivity : ComponentActivity(), LibraryActions, OnlineActions {
                     (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
             }
             val lightSystemBarIcons = useLightSystemBarIcons(isDark, nowPlaying)
-            SideEffect {
+            LaunchedEffect(lightSystemBarIcons) {
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
                 controller.isAppearanceLightStatusBars = lightSystemBarIcons
                 controller.isAppearanceLightNavigationBars = lightSystemBarIcons
             }
+            val onCanPopChanged = remember { { canPop: Boolean -> backCallback.isEnabled = canPop } }
+            val coverBitmap = remember { { trackId: Long -> loadCoverBitmap(trackId) } }
+            val onNowPlayingChanged = remember { { visible: Boolean -> nowPlaying = visible } }
             LibraryScreen(
                 state = state,
                 actions = this,
                 backEvents = backEvents,
-                onCanPopChanged = { backCallback.isEnabled = it },
-                coverBitmap = { trackId -> loadCoverBitmap(trackId) },
-                onNowPlayingChanged = { nowPlaying = it },
+                onCanPopChanged = onCanPopChanged,
+                coverBitmap = coverBitmap,
+                onNowPlayingChanged = onNowPlayingChanged,
+                positionMsFlow = controls?.positionMs,
             )
         }
     }
 
     private fun loadCoverBitmap(trackId: Long): ImageBitmap? {
         val path = controls?.coverPathFor(trackId) ?: return null
+        coverVersions[path]
         bitmapCache.get(path)?.let { return it }
-        return try {
-            val decoded = BitmapFactory.decodeFile(path)?.asImageBitmap() ?: return null
-            bitmapCache.put(path, decoded)
-            decoded
-        } catch (_: RuntimeException) {
-            null
+        if (missingCovers.get(path) != null) return null
+        val shouldLoad = synchronized(coverInFlight) { coverInFlight.add(path) }
+        if (shouldLoad) {
+            coverScope.launch {
+                try {
+                    val decoded = try {
+                        decodeCoverSampled(path, maxSizePx = 512)
+                    } catch (_: OutOfMemoryError) {
+                        return@launch
+                    } catch (_: RuntimeException) {
+                        null
+                    }
+                    withContext(Dispatchers.Main.immediate) {
+                        if (decoded != null) {
+                            missingCovers.remove(path)
+                            bitmapCache.put(path, decoded)
+                            coverVersions[path] = (coverVersions[path] ?: 0) + 1
+                            if (coverVersions.size > 96) {
+                                val retained = bitmapCache.snapshot().keys
+                                val stale = coverVersions.keys.filter { it !in retained }
+                                stale.forEach { coverVersions.remove(it) }
+                            }
+                        } else {
+                            missingCovers.put(path, true)
+                        }
+                    }
+                } finally {
+                    synchronized(coverInFlight) {
+                        coverInFlight.remove(path)
+                    }
+                }
+            }
         }
+        return null
+    }
+
+    private fun decodeCoverSampled(path: String, maxSizePx: Int): ImageBitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sampleSize = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > maxSizePx) {
+            sampleSize *= 2
+        }
+        val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        return BitmapFactory.decodeFile(path, options)?.asImageBitmap()
     }
 
     override fun importAudio() = picker.launch(arrayOf("audio/*"))
@@ -178,6 +232,7 @@ class MainActivity : ComponentActivity(), LibraryActions, OnlineActions {
     override fun edit(edit: LibraryEdit) { controls?.edit(edit) }
 
     override fun onDestroy() {
+        coverScope.cancel()
         unbindService(connection)
         super.onDestroy()
     }

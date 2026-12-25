@@ -1,0 +1,229 @@
+package com.xianqi.music.ui
+
+import com.xianqi.music.search.SearchService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class NativeCatalogTest {
+    @Test fun directoryQueriesEncodeUserTextAsOneParameter() {
+        for (source in SearchService.builtInProviders) {
+            val url = directoryRequest(source, "云 &+#")
+            assertTrue(url.startsWith("https://"), "Not HTTPS for $source: $url")
+            assertTrue("%E4%BA%91%20%26%2B%23" in url, "Missing encoded query for $source: $url")
+        }
+    }
+
+    @Test fun directoryResultsKeepProviderIdentifiersArtistsAndFilterUnplayable() {
+        val cloud = directoryRows(
+            MusicSource.Cloud,
+            """{"result":{"songs":[
+                {"id":1,"name":"VIP","fee":1,"artists":[{"name":"X"}]},
+                {"id":7,"name":"T","fee":8,"alias":["Piano"],"artists":[{"name":"A"},{"name":"B"}]},
+                {"id":8,"name":"Same","fee":0,"alia":["same"],"artists":[{"name":"A"}]}
+            ]}}""",
+        )
+        val kuwo = directoryRows(
+            MusicSource.Kuwo,
+            """{"abslist":[
+                {"MUSICRID":"MUSIC_9","SONGNAME":"Paid","ARTIST":"Z","payInfo":{"paytype":2}},
+                {"MUSICRID":"MUSIC_7","SONGNAME":"T&apos;s","ARTIST":"A&amp;B","ALIAS":"Sub&nbsp;Name","web_albumpic_short":"120/x.jpg",
+                 "payInfo":{"paytype":0,"cannotOnlinePlay":"0","feeType":{"vip":"0","song":"0","album":"0"}}},
+                null
+            ]}""",
+        )
+        val audius = directoryRows(
+            MusicSource.Audius,
+            """{"data":[
+                {"id":"bad1","title":"No","is_streamable":false,"user":{"name":"C"}},
+                {"id":"bad2","title":"Gated","is_stream_gated":true,"user":{"name":"C"}},
+                {"id":"7","title":"T","is_streamable":true,"access":{"stream":true},"user":{"name":"C"}}
+            ]}""",
+        )
+        val bili = directoryRows(
+            MusicSource.Bilibili,
+            """{"data":{"result":[
+                {"bvid":"BV1short","title":"Short","author":"Up","duration":"0:10"},
+                {"bvid":"BV1long","title":"Long","author":"Up","duration":"20:00"},
+                {"bvid":"BV1abc123","title":"<em>晴天</em> &amp; Live","author":"VV","duration":"4:30","pic":"//i0.hdslb.com/a.jpg"}
+            ]}}""",
+        )
+        val saavn = directoryRows(
+            MusicSource.JioSaavn,
+            """{"results":[
+                {"id":"noenc","song":"MissingEnc"},
+                {"id":"pyJaNwrF","song":"Faded &amp; More","primary_artists":"Artist","is_drm":"1","encrypted_media_url":"XYZ"}
+            ]}""",
+        )
+        val ccmixter = directoryRows(
+            MusicSource.CcMixter,
+            """[
+                {"upload_id":1,"upload_name":"NoMp3","user_name":"u","files":[{"download_url":"https://ccmixter.org/content/a/b.ogg"}]},
+                {"upload_id":71611,"upload_name":"Warm Breeze","user_name":"speck","download_url":"https://ccmixter.org/content/speck/warm.mp3"}
+            ]""",
+        )
+        assertEquals(
+            listOf(
+                "Cloud:7",
+                "Cloud:8",
+                "Kuwo:7",
+                "Audius:7",
+                "Bilibili:BV1abc123",
+                "JioSaavn:pyJaNwrF",
+                "CcMixter:speck/warm.mp3",
+            ),
+            (cloud + kuwo + audius + bili + saavn + ccmixter).map { it.key },
+        )
+        assertEquals("A / B", cloud[0].artist)
+        assertEquals("Piano", cloud[0].alias)
+        assertEquals("", cloud[1].alias)
+        assertEquals("T's", kuwo.single().title)
+        assertEquals("Sub Name", kuwo.single().alias)
+        assertEquals("https://img1.kuwo.cn/star/albumcover/120/x.jpg", kuwo.single().artwork)
+        assertEquals("晴天 & Live", bili.single().title)
+        assertEquals("https://i0.hdslb.com/a.jpg", bili.single().artwork)
+        assertEquals("Faded & More", saavn.single().title)
+    }
+
+    @Test fun streamUrlParsersValidateHostsAndRejectVipNotice() {
+        assertNull(parseKuwoStreamUrl("""{"code":200,"url":"https://kw-bj.kuwo.cn/a/588957081.mp3"}"""))
+        assertNull(parseKuwoStreamUrl("""{"code":200,"url":"https://evil.example.com/a.mp3"}"""))
+        assertEquals(
+            "https://kw-bj.kuwo.cn/a/12345.mp3",
+            parseKuwoStreamUrl("""{"code":200,"url":"http://kw-bj.kuwo.cn/a/12345.mp3"}"""),
+        )
+
+        val dashBody = """{"code":0,"data":{"dash":{"audio":[
+            {"bandwidth":90000,"baseUrl":"https://edge.mountaintoys.cn/low.m4s","backupUrl":["https://upos-sz-mirrorhw.bilivideo.com/low.m4s"]},
+            {"bandwidth":180000,"baseUrl":"https://xy1.mcdn.bilivideo.cn:8082/hi.m4s","backupUrl":["https://upos-sz-mirrorcos.bilivideo.com/hi.m4s"]}
+        ]}}}"""
+        assertEquals(
+            "https://xy1.mcdn.bilivideo.cn:8082/hi.m4s",
+            parseBilibiliStreamUrl(dashBody, progressiveOnly = false),
+        )
+        val progBody = """{"code":0,"data":{"durl":[{"url":"https://upos-sz-estgcos.bilivideo.com/full.mp4"}]}}"""
+        assertEquals(
+            "https://upos-sz-estgcos.bilivideo.com/full.mp4",
+            parseBilibiliStreamUrl(progBody, progressiveOnly = true),
+        )
+
+        val saavnBody = """{"pyJaNwrF":{"is_drm":"1","320kbps":"true","encrypted_media_url":"ID2ieOjCrwfgWvL5sXl4B1ImC5QfbsDywEJgms1+V9O7GRSgcBlXZNjsdwqLexJU6UzNjj0z7w075h9s5H3TuRw7tS9a8Gtq"}}"""
+        val saavnUrl = parseJioSaavnStreamUrl("pyJaNwrF", saavnBody)
+        assertNotNull(saavnUrl)
+        assertTrue(saavnUrl.startsWith("https://aac.saavncdn.com/") && saavnUrl.endsWith("_320.mp4"))
+
+        assertEquals("https://ccmixter.org/content/speck/test.mp3", ccMixterStreamUrl("speck/test.mp3"))
+        assertNull(ccMixterStreamUrl("../evil/test.mp3"))
+        assertNull(ccMixterStreamUrl("speck/test.ogg"))
+        assertNull(ccMixterContentPath("https://ccmixter.org/content/speck/../evil.mp3"))
+
+        assertTrue(!isSafePublicHttpsUrl("http://music.163.com/a.mp3"))
+        assertTrue(!isSafePublicHttpsUrl("https://127.0.0.1/a.mp3"))
+        assertTrue(!isSafePublicHttpsUrl("https://192.168.1.5/a.mp3"))
+        assertTrue(!isSafePublicHttpsUrl("https://user@music.163.com/a.mp3"))
+    }
+
+    @Test fun latePlaybackCallbacksCannotChangeTheNewSelection() {
+        val commands = mutableListOf<Triple<String, String, String>>()
+        val host = NativeCatalog(send = { command, key, value -> commands.add(Triple(command, key, value)) })
+        host.receive("file", "1", "A - First.wav")
+        host.receive("file", "2", "Second.wav")
+        val tracks = host.library.tracks
+        assertEquals("A", tracks.first().artist)
+        host.play(tracks.first())
+        host.play(tracks.last())
+        val key = commands.last().second
+        host.receive("state", key, "playing")
+        host.receive("state", commands.first().second, "ended")
+        host.receive("pickerError", "", "")
+        host.play(tracks.last())
+        assertEquals(Triple("pause", key, "2"), commands.last())
+        host.receive("state", key, "ended")
+        host.receive("state", key, "playing")
+        host.play(tracks.last())
+        assertEquals("play", commands.last().first)
+        assertTrue(commands.last().second != key)
+    }
+
+    @Test fun playSongResolvesStreamsCancelsStaleSwitchAndTogglesPlayback() {
+        val commands = mutableListOf<Triple<String, String, String>>()
+        val host = NativeCatalog(
+            send = { command, key, value -> commands.add(Triple(command, key, value)) },
+            mainDispatcher = Dispatchers.Unconfined,
+        )
+        val songA = OnlineSong("123", "A", "Artist", MusicSource.Kuwo)
+        val songB = OnlineSong("abc123", "B", "Artist", MusicSource.Audius)
+
+        // Start resolving Kuwo (suspends waiting for fetch)
+        host.playSong(songA)
+        val fetchTicket = commands.first { it.first == "fetch" && "antiserver.kuwo.cn" in it.third }.second
+
+        // Rapidly switch to Audius before Kuwo responds
+        host.playSong(songB)
+        val playB = commands.last { it.first == "playUrl" }
+        val playBJson = Json.parseToJsonElement(playB.third).jsonObject
+        assertEquals(
+            "https://api.audius.co/v1/tracks/abc123/stream?app_name=Xianqi",
+            playBJson["url"]?.jsonPrimitive?.content,
+        )
+
+        // Late Kuwo resolve response must NOT emit playUrl or override songB
+        val countBeforeLate = commands.size
+        host.receive("fetch", fetchTicket, """{"code":200,"url":"https://kw-bj.kuwo.cn/late.mp3"}""")
+        assertEquals(countBeforeLate, commands.size)
+        assertEquals(songB.key, host.selectedSong?.key)
+
+        // Playing -> Pause -> Paused -> Resume
+        host.receive("state", playB.second, "playing")
+        assertEquals(NativeCatalog.Playback.Playing, host.playback)
+        host.playSong(songB)
+        assertEquals(Triple("pause", playB.second, songB.key), commands.last())
+        host.receive("state", playB.second, "paused")
+        host.playSong(songB)
+        assertEquals(Triple("resume", playB.second, songB.key), commands.last())
+    }
+
+    @Test fun lyricCandidatesIncludeVipSongsAndNativeCatalogSyncsPosition() {
+        val candidates = parseNeteaseLyricCandidates(
+            """{"result":{"songs":[
+                {"id":36990266,"name":"Faded","fee":1,"artists":[{"name":"Alan Walker"}],"alias":["Faded VIP"]}
+            ]}}""",
+        )
+        assertEquals(1, candidates.size)
+        assertEquals("36990266", candidates.single().id)
+        assertEquals("Faded VIP", candidates.single().alias)
+
+        val commands = mutableListOf<Triple<String, String, String>>()
+        val host = NativeCatalog(
+            send = { command, key, value -> commands.add(Triple(command, key, value)) },
+            mainDispatcher = Dispatchers.Unconfined,
+        )
+        val cloudSong = OnlineSong("36990266", "Faded", "Alan Walker", MusicSource.Cloud)
+        host.playSong(cloudSong)
+        val outerFetchTicket = commands.first { it.first == "fetch" && "outer/url" in it.third }.second
+        val lyricTicket = commands.first { it.first == "fetch" && "api/song/lyric" in it.third }.second
+        host.receive("fetch", outerFetchTicket, "https://m701.music.126.net/faded.mp3")
+        val playbackTicket = commands.last { it.first == "playUrl" }.second
+        host.receive(
+            "fetch",
+            lyricTicket,
+            """{"lrc":{"lyric":"[00:01.00] First line\n[00:05.00] Second line\n[00:10.00] Third line"}}""",
+        )
+        assertTrue(host.lyrics.isSynced)
+        host.receive("position", playbackTicket, "6000")
+        assertEquals("Second line", host.currentLyricLine)
+
+        // Switching songs resets lyrics and discards late position callbacks
+        val nextSong = OnlineSong("abc123", "Other", "Artist", MusicSource.Audius)
+        host.playSong(nextSong)
+        assertEquals("", host.currentLyricLine)
+        host.receive("position", playbackTicket, "9000")
+        assertEquals(0L, host.positionMs)
+    }
+}

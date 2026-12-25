@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -45,6 +46,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -59,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
+import com.kyant.backdrop.BackdropEffectScope
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -76,6 +81,9 @@ import com.xianqi.music.ui.XianqiIcon
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.sign
+
+private val DockCapsuleShape: () -> Shape = { CapsuleShape }
+private val DockNoopEffects: BackdropEffectScope.() -> Unit = {}
 
 internal data class GlassNavItem(
     val key: String,
@@ -310,46 +318,83 @@ internal fun GlassBottomDock(
                 )
             }
 
+            val isInteracting by remember(dampedDragAnimation) {
+                derivedStateOf {
+                    dampedDragAnimation.isUserDragging ||
+                        dampedDragAnimation.pressProgress > 0.001f ||
+                        abs(dampedDragAnimation.velocity) > 0.05f
+                }
+            }
+
+            val row1Effects = remember(hasPageBackdrop) {
+                val block: BackdropEffectScope.() -> Unit = {
+                    if (hasPageBackdrop) {
+                        vibrancy()
+                        blur(3.5f.dp.toPx())
+                        lens(20f.dp.toPx(), 24f.dp.toPx(), depthEffect = true)
+                    }
+                }
+                block
+            }
+            val row1Highlight = remember(isDark, highlightColor) {
+                val h = Highlight(
+                    width = 0.7.dp,
+                    blurRadius = 0.35.dp,
+                    alpha = if (isDark) 0.72f else 0.96f,
+                    style = HighlightStyle.Default(
+                        color = highlightColor,
+                        angle = 45f,
+                        falloff = 1.15f,
+                    ),
+                )
+                val block: () -> Highlight = { h }
+                block
+            }
+            val row1Shadow = remember(shadowColor) {
+                val s = Shadow(
+                    radius = 24.dp,
+                    offset = DpOffset(0.dp, 8.dp),
+                    color = shadowColor,
+                )
+                val block: () -> Shadow = { s }
+                block
+            }
+            val row1LayerBlock = remember(dampedDragAnimation) {
+                val block: GraphicsLayerScope.() -> Unit = {
+                    val progress = dampedDragAnimation.pressProgress
+                    val scale = lerp(1f, 1f + 12f.dp.toPx() / size.width.coerceAtLeast(1f), progress)
+                    scaleX = scale
+                    scaleY = scale
+                }
+                block
+            }
+            val row1OnDrawSurface = remember(containerColor) {
+                val block: DrawScope.() -> Unit = { drawRect(containerColor) }
+                block
+            }
+            val row1BackdropModifier = remember(
+                pageBackdrop,
+                row1Effects,
+                row1Highlight,
+                row1Shadow,
+                row1LayerBlock,
+                row1OnDrawSurface,
+            ) {
+                Modifier.drawBackdrop(
+                    backdrop = pageBackdrop,
+                    shape = DockCapsuleShape,
+                    effects = row1Effects,
+                    highlight = row1Highlight,
+                    shadow = row1Shadow,
+                    layerBlock = row1LayerBlock,
+                    onDrawSurface = row1OnDrawSurface,
+                )
+            }
+
             Row(
                 modifier = Modifier
                     .graphicsLayer { translationX = panelOffset }
-                    .drawBackdrop(
-                        backdrop = pageBackdrop,
-                        shape = { CapsuleShape },
-                        effects = {
-                            if (hasPageBackdrop) {
-                                vibrancy()
-                                blur(3.5f.dp.toPx())
-                                lens(20f.dp.toPx(), 24f.dp.toPx(), depthEffect = true)
-                            }
-                        },
-                        highlight = {
-                            Highlight(
-                                width = 0.7.dp,
-                                blurRadius = 0.35.dp,
-                                alpha = if (isDark) 0.72f else 0.96f,
-                                style = HighlightStyle.Default(
-                                    color = highlightColor,
-                                    angle = 45f,
-                                    falloff = 1.15f,
-                                ),
-                            )
-                        },
-                        shadow = {
-                            Shadow(
-                                radius = 24.dp,
-                                offset = DpOffset(0.dp, 8.dp),
-                                color = shadowColor,
-                            )
-                        },
-                        layerBlock = {
-                            val progress = dampedDragAnimation.pressProgress
-                            val scale = lerp(1f, 1f + 12f.dp.toPx() / size.width.coerceAtLeast(1f), progress)
-                            scaleX = scale
-                            scaleY = scale
-                        },
-                        onDrawSurface = { drawRect(containerColor) },
-                    )
+                    .then(row1BackdropModifier)
                     .then(interactiveHighlight.modifier)
                     .height(62.dp)
                     .fillMaxWidth()
@@ -384,44 +429,180 @@ internal fun GlassBottomDock(
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .clearAndSetSemantics {}
-                    .alpha(0f)
-                    .layerBackdrop(tabsBackdrop)
-                    .graphicsLayer { translationX = panelOffset }
-                    .drawBackdrop(
-                        backdrop = pageBackdrop,
-                        shape = { CapsuleShape },
-                        effects = {
-                            if (hasPageBackdrop) {
-                                val progress = dampedDragAnimation.pressProgress
-                                vibrancy()
-                                blur(3.5f.dp.toPx())
-                                lens(20f.dp.toPx() * progress, 22f.dp.toPx() * progress)
-                            }
-                        },
-                        highlight = {
-                            val progress = dampedDragAnimation.pressProgress
-                            Highlight.Default.copy(alpha = progress)
-                        },
-                        onDrawSurface = { drawRect(containerColor) },
-                    )
-                    .then(interactiveHighlight.modifier)
-                    .height(54.dp)
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp)
-                    .graphicsLayer(colorFilter = ColorFilter.tint(accentColor)),
-                verticalAlignment = Alignment.CenterVertically,
+            val row2Effects = remember(hasPageBackdrop, dampedDragAnimation) {
+                val block: BackdropEffectScope.() -> Unit = {
+                    if (hasPageBackdrop) {
+                        val progress = dampedDragAnimation.pressProgress
+                        vibrancy()
+                        blur(3.5f.dp.toPx())
+                        lens(20f.dp.toPx() * progress, 22f.dp.toPx() * progress)
+                    }
+                }
+                block
+            }
+            val row2Highlight = remember(dampedDragAnimation) {
+                val block: () -> Highlight = {
+                    val progress = dampedDragAnimation.pressProgress
+                    Highlight.Default.copy(alpha = progress)
+                }
+                block
+            }
+            val row2BackdropModifier = remember(
+                pageBackdrop,
+                row2Effects,
+                row2Highlight,
+                row1OnDrawSurface,
             ) {
-                items.forEach { item ->
-                    DockTabCell(
-                        item = item,
-                        tint = Color.White,
-                        bold = true,
-                        scale = { lerp(1f, 1.16f, dampedDragAnimation.pressProgress) },
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                Modifier.drawBackdrop(
+                    backdrop = pageBackdrop,
+                    shape = DockCapsuleShape,
+                    effects = row2Effects,
+                    highlight = row2Highlight,
+                    onDrawSurface = row1OnDrawSurface,
+                )
+            }
+            val indicatorLayerBlock = remember(dampedDragAnimation) {
+                val block: GraphicsLayerScope.() -> Unit = {
+                    scaleX = dampedDragAnimation.scaleX
+                    scaleY = dampedDragAnimation.scaleY
+                    val stretch = (abs(dampedDragAnimation.velocity) / 11f).fastCoerceIn(0f, 0.22f)
+                    scaleX /= 1f - stretch
+                    scaleY *= 1f - stretch * 0.34f
+                }
+                block
+            }
+            val combinedBackdrop = rememberCombinedBackdrop(pageBackdrop, tabsBackdrop)
+            val indicatorEffects = remember(dampedDragAnimation) {
+                val block: BackdropEffectScope.() -> Unit = {
+                    val progress = dampedDragAnimation.pressProgress
+                    lens(
+                        refractionHeight = 10f.dp.toPx() * progress,
+                        refractionAmount = 14f.dp.toPx() * progress,
+                        chromaticAberration = true,
                     )
+                }
+                block
+            }
+            val indicatorHighlight = remember(dampedDragAnimation, isDark, highlightColor) {
+                val restAlpha = if (isDark) 0.42f else 0.72f
+                val style = HighlightStyle.Default(color = highlightColor, angle = 45f)
+                val block: () -> Highlight = {
+                    val progress = dampedDragAnimation.pressProgress
+                    Highlight(
+                        width = 0.65.dp,
+                        blurRadius = 0.35.dp,
+                        alpha = lerp(restAlpha, 1f, progress),
+                        style = style,
+                    )
+                }
+                block
+            }
+            val indicatorShadow = remember(dampedDragAnimation, shadowColor) {
+                val block: () -> Shadow = {
+                    val progress = dampedDragAnimation.pressProgress
+                    Shadow(
+                        radius = 14.dp,
+                        offset = DpOffset(0.dp, 4.dp),
+                        color = shadowColor,
+                        alpha = lerp(0.30f, 1f, progress),
+                    )
+                }
+                block
+            }
+            val indicatorInnerShadow = remember(dampedDragAnimation) {
+                val block: () -> InnerShadow = {
+                    val progress = dampedDragAnimation.pressProgress
+                    InnerShadow(radius = 8f.dp * progress, alpha = progress * 0.85f)
+                }
+                block
+            }
+            val indicatorOnDrawSurface = remember(dampedDragAnimation, lensRestColor) {
+                val block: DrawScope.() -> Unit = {
+                    val progress = dampedDragAnimation.pressProgress
+                    drawRect(lensRestColor, alpha = 1f - progress)
+                    drawRect(Color.Black.copy(alpha = 0.03f * progress))
+                }
+                block
+            }
+            val indicatorBackdropModifier = remember(
+                combinedBackdrop,
+                indicatorEffects,
+                indicatorHighlight,
+                indicatorShadow,
+                indicatorInnerShadow,
+                indicatorLayerBlock,
+                indicatorOnDrawSurface,
+            ) {
+                Modifier.drawBackdrop(
+                    backdrop = combinedBackdrop,
+                    shape = DockCapsuleShape,
+                    effects = indicatorEffects,
+                    highlight = indicatorHighlight,
+                    shadow = indicatorShadow,
+                    innerShadow = indicatorInnerShadow,
+                    layerBlock = indicatorLayerBlock,
+                    onDrawSurface = indicatorOnDrawSurface,
+                )
+            }
+            val restHighlight = remember(isDark, highlightColor) {
+                val h = Highlight(
+                    width = 0.65.dp,
+                    blurRadius = 0.35.dp,
+                    alpha = if (isDark) 0.42f else 0.72f,
+                    style = HighlightStyle.Default(color = highlightColor, angle = 45f),
+                )
+                val block: () -> Highlight = { h }
+                block
+            }
+            val restShadow = remember(shadowColor) {
+                val s = Shadow(
+                    radius = 14.dp,
+                    offset = DpOffset(0.dp, 4.dp),
+                    color = shadowColor,
+                    alpha = 0.30f,
+                )
+                val block: () -> Shadow = { s }
+                block
+            }
+            val restOnDrawSurface = remember(lensRestColor) {
+                val block: DrawScope.() -> Unit = { drawRect(lensRestColor) }
+                block
+            }
+            val restBackdropModifier = remember(restHighlight, restShadow, restOnDrawSurface) {
+                Modifier.drawBackdrop(
+                    backdrop = NoopBackdrop,
+                    shape = DockCapsuleShape,
+                    effects = DockNoopEffects,
+                    highlight = restHighlight,
+                    shadow = restShadow,
+                    onDrawSurface = restOnDrawSurface,
+                )
+            }
+
+            if (isInteracting) {
+                Row(
+                    modifier = Modifier
+                        .clearAndSetSemantics {}
+                        .alpha(0f)
+                        .layerBackdrop(tabsBackdrop)
+                        .graphicsLayer { translationX = panelOffset }
+                        .then(row2BackdropModifier)
+                        .then(interactiveHighlight.modifier)
+                        .height(54.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
+                        .graphicsLayer(colorFilter = ColorFilter.tint(accentColor)),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items.forEach { item ->
+                        DockTabCell(
+                            item = item,
+                            tint = Color.White,
+                            bold = true,
+                            scale = { lerp(1f, 1.16f, dampedDragAnimation.pressProgress) },
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        )
+                    }
                 }
             }
 
@@ -435,55 +616,20 @@ internal fun GlassBottomDock(
                     }
                     .then(interactiveHighlight.gestureModifier)
                     .then(dampedDragAnimation.modifier)
-                    .drawBackdrop(
-                        backdrop = rememberCombinedBackdrop(pageBackdrop, tabsBackdrop),
-                        shape = { CapsuleShape },
-                        effects = {
-                            val progress = dampedDragAnimation.pressProgress
-                            lens(
-                                refractionHeight = 10f.dp.toPx() * progress,
-                                refractionAmount = 14f.dp.toPx() * progress,
-                                chromaticAberration = true,
-                            )
-                        },
-                        highlight = {
-                            val progress = dampedDragAnimation.pressProgress
-                            Highlight(
-                                width = 0.65.dp,
-                                blurRadius = 0.35.dp,
-                                alpha = lerp(if (isDark) 0.42f else 0.72f, 1f, progress),
-                                style = HighlightStyle.Default(color = highlightColor, angle = 45f),
-                            )
-                        },
-                        shadow = {
-                            val progress = dampedDragAnimation.pressProgress
-                            Shadow(
-                                radius = 14.dp,
-                                offset = DpOffset(0.dp, 4.dp),
-                                color = shadowColor,
-                                alpha = lerp(0.30f, 1f, progress),
-                            )
-                        },
-                        innerShadow = {
-                            val progress = dampedDragAnimation.pressProgress
-                            InnerShadow(radius = 8f.dp * progress, alpha = progress * 0.85f)
-                        },
-                        layerBlock = {
-                            scaleX = dampedDragAnimation.scaleX
-                            scaleY = dampedDragAnimation.scaleY
-                            val stretch = (abs(dampedDragAnimation.velocity) / 11f).fastCoerceIn(0f, 0.22f)
-                            scaleX /= 1f - stretch
-                            scaleY *= 1f - stretch * 0.34f
-                        },
-                        onDrawSurface = {
-                            val progress = dampedDragAnimation.pressProgress
-                            drawRect(lensRestColor, alpha = 1f - progress)
-                            drawRect(Color.Black.copy(alpha = 0.03f * progress))
-                        },
-                    )
                     .height(54.dp)
                     .fillMaxWidth(1f / tabsCount),
-            )
+            ) {
+                if (isInteracting) {
+                    Box(modifier = Modifier.fillMaxSize().then(indicatorBackdropModifier))
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(indicatorLayerBlock)
+                            .then(restBackdropModifier),
+                    )
+                }
+            }
         }
     }
 }

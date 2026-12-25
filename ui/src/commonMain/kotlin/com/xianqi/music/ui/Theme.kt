@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -19,6 +21,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -577,44 +580,66 @@ private fun DrawScope.drawXIcon(
     }
 }
 
+internal val LocalBackgroundAnimationsActive = compositionLocalOf { true }
+
 @Composable
 internal fun PlayingEqualizerBars(
     isPlaying: Boolean,
     color: Color = MaterialTheme.colorScheme.primary,
     modifier: Modifier = Modifier.size(18.dp),
 ) {
-    val transition = rememberInfiniteTransition(label = "eq")
-    val b1 by transition.animateFloat(
-        initialValue = 0.28f,
-        targetValue = 0.92f,
-        animationSpec = infiniteRepeatable(tween(420, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "b1",
-    )
-    val b2 by transition.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 0.32f,
-        animationSpec = infiniteRepeatable(tween(520, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "b2",
-    )
-    val b3 by transition.animateFloat(
-        initialValue = 0.42f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(tween(370, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "b3",
-    )
-    Canvas(modifier = modifier) {
-        val heights = if (isPlaying) listOf(b1, b2, b3) else listOf(0.36f, 0.62f, 0.42f)
+    val animate = isPlaying && LocalBackgroundAnimationsActive.current
+    var b1State: State<Float>? = null
+    var b2State: State<Float>? = null
+    var b3State: State<Float>? = null
+    if (animate) {
+        val transition = rememberInfiniteTransition(label = "eq")
+        b1State = transition.animateFloat(
+            initialValue = 0.28f,
+            targetValue = 0.92f,
+            animationSpec = infiniteRepeatable(tween(420, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "b1",
+        )
+        b2State = transition.animateFloat(
+            initialValue = 0.88f,
+            targetValue = 0.32f,
+            animationSpec = infiniteRepeatable(tween(520, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "b2",
+        )
+        b3State = transition.animateFloat(
+            initialValue = 0.42f,
+            targetValue = 0.95f,
+            animationSpec = infiniteRepeatable(tween(370, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "b3",
+        )
+    }
+    Canvas(modifier = modifier.graphicsLayer {}) {
+        val f1 = b1State?.value ?: 0.36f
+        val f2 = b2State?.value ?: 0.62f
+        val f3 = b3State?.value ?: 0.42f
         val barWidth = size.width * 0.19f
         val spacing = (size.width - barWidth * 3f) / 2f
-        heights.forEachIndexed { i, fraction ->
-            val bh = size.height * fraction
-            val x = i * (barWidth + spacing)
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(x, size.height - bh),
-                size = Size(barWidth, bh),
-                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
-            )
-        }
+        val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
+        val bh1 = size.height * f1
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(0f, size.height - bh1),
+            size = Size(barWidth, bh1),
+            cornerRadius = corner,
+        )
+        val bh2 = size.height * f2
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(barWidth + spacing, size.height - bh2),
+            size = Size(barWidth, bh2),
+            cornerRadius = corner,
+        )
+        val bh3 = size.height * f3
+        drawRoundRect(
+            color = color,
+            topLeft = Offset((barWidth + spacing) * 2f, size.height - bh3),
+            size = Size(barWidth, bh3),
+            cornerRadius = corner,
+        )
     }
 }

@@ -10,6 +10,7 @@ activity = "1.10.1"
 coroutines = "1.10.2-OH-110"
 
 [libraries]
+serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version = "1.9.1-1.1.0-02" }
 android-runner = { module = "androidx.test:runner", version = "1.6.2" }
 junit = { module = "junit:junit", version = "4.13.2" }
 android-core = { module = "androidx.core:core-ktx", version = "1.16.0" }

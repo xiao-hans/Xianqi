@@ -21,7 +21,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -38,42 +42,29 @@ import com.xianqi.music.ui.glass.LiquidModalContainer
 import com.xianqi.music.ui.glass.Palette
 import com.xianqi.music.ui.glass.tactileClickable
 
-enum class MusicSource(val label: String, val builtIn: Boolean = false) {
-    All("全部", true),
-    Cloud("网易云", true),
-    Audius("Audius", true),
-    Netease("网易云 API"),
-    QQ("QQ 音乐"),
-    Xinghai("星海 · 网易云"),
-    Youtube("YouTube Music"),
-}
+typealias MusicSource = com.xianqi.music.search.MusicSource
+typealias OnlineSong = com.xianqi.music.search.OnlineSong
 
-data class OnlineSong(
-    val id: String,
-    val title: String,
-    val artist: String,
-    val source: MusicSource,
-    val artwork: String = "",
-) {
-    val key get() = "${source.name}:$id"
-}
+private val TrackRowShape = RoundedCornerShape(18.dp)
 
-enum class Chart(val label: String, val subtitle: String, val shortTag: String, val shortSource: String) {
-    Mix("今日推荐", "网易云 · Audius 双源精选", "MIX", "双源精选"),
-    Hot("热歌榜", "全网热门单曲", "TOP", "网易云"),
-    New("新歌榜", "近期上线新声", "NEW", "网易云"),
-    Trending("趋势榜", "独立音乐人热门流媒体", "HOT", "Audius"),
+enum class Chart(val label: String, val subtitle: String, val shortTag: String, val description: String) {
+    Mix("今日推荐", "为你精选的歌曲", "MIX", "每日精选"),
+    Hot("热歌榜", "热门单曲", "TOP", "热门单曲"),
+    New("新歌榜", "近期上线新声", "NEW", "近期新歌"),
+    Trending("趋势榜", "独立音乐人热门歌曲", "HOT", "独立音乐"),
 }
 
 const val LIKED = "我喜欢"
 const val LIKED_DISPLAY_NAME = "我喜欢的音乐"
 
+@Immutable
 data class OnlineShelf(val lists: Map<String, List<OnlineSong>> = emptyMap()) {
     val likedSongs: List<OnlineSong> get() = lists[LIKED].orEmpty()
     val customPlaylistNames: List<String> get() = lists.keys.filterNot { it == LIKED }
     fun contains(song: OnlineSong) = likedSongs.any { it.key == song.key }
 }
 
+@Immutable
 data class OnlineState(
     val source: MusicSource = MusicSource.All,
     val endpoint: String = "",
@@ -94,9 +85,8 @@ data class OnlineState(
     val searchBusy: Boolean = false,
     val searchMessage: String = "",
     val searchedQuery: String = "",
-    // Alternatives modal (换源)
+    // Alternatives modal
     val switching: Boolean = false,
-    val alternativesSource: MusicSource = MusicSource.Audius,
     val alternativesQuery: String = "",
     val alternativesSongs: List<OnlineSong> = emptyList(),
     val alternativesBusy: Boolean = false,
@@ -110,13 +100,16 @@ data class OnlineState(
     val playingSource: String? = null,
 )
 
-interface OnlineActions {
-    fun configure(source: MusicSource, endpoint: String? = null)
-    fun loadDiscover(force: Boolean = false)
-    fun loadChart(chart: Chart)
+interface SearchActions {
     fun updateOnlineQuery(query: String)
     fun searchOnline(queryOverride: String? = null)
     fun clearRecentQueries()
+}
+
+interface OnlineActions : SearchActions {
+    fun configure(source: MusicSource, endpoint: String? = null)
+    fun loadDiscover(force: Boolean = false)
+    fun loadChart(chart: Chart)
     fun playOnlineQueue(songs: List<OnlineSong>, startIndex: Int)
     fun shuffleOnlineQueue(songs: List<OnlineSong>)
     fun replaceWithAlternative(song: OnlineSong)
@@ -265,7 +258,7 @@ internal fun SymmetricChartGrid(onOpenChart: (Chart) -> Unit) {
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = chart.shortSource,
+                                text = chart.description,
                                 style = MaterialTheme.typography.labelSmall.copy(lineHeight = 15.sp),
                                 color = Palette.TextSecondary,
                                 maxLines = 1,
@@ -275,6 +268,22 @@ internal fun SymmetricChartGrid(onOpenChart: (Chart) -> Unit) {
                     }
                 }
             }
+        }
+    }
+}
+
+internal fun formattedSongTitle(title: String, alias: String, aliasColor: Color): AnnotatedString {
+    val clean = alias.trim()
+    if (clean.isEmpty() || clean.equals(title.trim(), ignoreCase = true)) {
+        return AnnotatedString(title)
+    }
+    return buildAnnotatedString {
+        append(title)
+        append(' ')
+        withStyle(SpanStyle(color = aliasColor, fontWeight = FontWeight.Normal)) {
+            append('(')
+            append(clean)
+            append(')')
         }
     }
 }
@@ -297,9 +306,9 @@ internal fun OnlineTrackRow(
         value = actions.thumbnail(song)
     }
     val resolvedBitmap = if (isCurrent && currentCover != null) currentCover else thumbnail
-    val subtitleText = listOf(song.artist.ifBlank { "未知艺人" }, song.source.label).joinToString(" · ")
+    val subtitleText = song.artist.ifBlank { "未知艺人" }
 
-    val rowShape = RoundedCornerShape(18.dp)
+    val rowShape = TrackRowShape
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -356,8 +365,12 @@ internal fun OnlineTrackRow(
             }
 
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                val aliasColor = Palette.TextSecondary
+                val displayTitle = remember(song.title, song.alias, aliasColor) {
+                    formattedSongTitle(song.title, song.alias, aliasColor)
+                }
                 Text(
-                    text = song.title,
+                    text = displayTitle,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
                     color = if (isCurrent) Palette.Brand else Palette.TextPrimary,
@@ -481,7 +494,7 @@ internal fun OnlineChartDetailView(
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
     ) {
-        item("chart-header") {
+        item("chart-header", contentType = "chart-header") {
             val headerShape = RoundedCornerShape(24.dp)
             Box(
                 Modifier
@@ -604,9 +617,9 @@ internal fun OnlineChartDetailView(
         }
 
         if (state.chartBusy && songs.isEmpty()) {
-            items(6, key = { "chart-skel-$it" }) { TrackRowSkeleton() }
+            items(6, key = { "chart-skel-$it" }, contentType = { "skeleton" }) { TrackRowSkeleton() }
         } else if (songs.isEmpty()) {
-            item("chart-empty") {
+            item("chart-empty", contentType = "empty") {
                 GlassSurface(
                     shape = RoundedCornerShape(18.dp),
                     liquid = false,
@@ -632,7 +645,11 @@ internal fun OnlineChartDetailView(
                 }
             }
         } else {
-            itemsIndexed(songs, key = { _, song -> "chart-${song.key}" }) { idx, song ->
+            itemsIndexed(
+                songs,
+                key = { _, song -> "chart-${song.key}" },
+                contentType = { _, _ -> "online-track" },
+            ) { idx, song ->
                 val isCurrent = song.key == state.current?.key
                 OnlineTrackRow(
                     song = song,
@@ -678,7 +695,7 @@ internal fun OnlinePlaylistDetailView(
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
     ) {
-        item("online-pl-header") {
+        item("online-pl-header", contentType = "playlist-header") {
             val headerShape = RoundedCornerShape(24.dp)
             Box(
                 Modifier
@@ -804,7 +821,7 @@ internal fun OnlinePlaylistDetailView(
         }
 
         if (songs.isEmpty()) {
-            item("online-pl-empty") {
+            item("online-pl-empty", contentType = "empty") {
                 Column(
                     Modifier.fillMaxWidth().padding(vertical = 36.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -829,7 +846,11 @@ internal fun OnlinePlaylistDetailView(
                 }
             }
         } else {
-            itemsIndexed(songs, key = { _, song -> "pl-${song.key}" }) { idx, song ->
+            itemsIndexed(
+                songs,
+                key = { _, song -> "pl-${song.key}" },
+                contentType = { _, _ -> "online-track" },
+            ) { idx, song ->
                 val isCurrent = song.key == state.current?.key
                 OnlineTrackRow(
                     song = song,
@@ -865,14 +886,14 @@ internal fun OnlineShelfTab(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val cols = if (maxWidth >= 560.dp) 3 else 2
-        val rows = customNames.chunked(cols)
+        val rows = remember(customNames, cols) { customNames.chunked(cols) }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = bottomPadding,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            item("online-liked-card") {
+            item("online-liked-card", contentType = "liked-card") {
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -941,7 +962,7 @@ internal fun OnlineShelfTab(
                 }
             }
 
-            item("online-custom-header") {
+            item("online-custom-header", contentType = "section-header") {
                 Row(
                     Modifier.fillMaxWidth().padding(top = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -964,7 +985,7 @@ internal fun OnlineShelfTab(
             }
 
             if (customNames.isEmpty()) {
-                item("online-custom-empty") {
+                item("online-custom-empty", contentType = "empty") {
                     EmptyStateBox(
                         icon = XIcon.Playlist,
                         title = "还没有自建在线歌单",
@@ -972,7 +993,11 @@ internal fun OnlineShelfTab(
                     )
                 }
             } else {
-                itemsIndexed(rows, key = { i, r -> "online-pl-row-$i-${r.first()}" }) { _, rowItems ->
+                itemsIndexed(
+                    rows,
+                    key = { i, r -> "online-pl-row-$i-${r.first()}" },
+                    contentType = { _, _ -> "playlist-row" },
+                ) { _, rowItems ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         rowItems.forEach { name ->
                             val songs = shelf.lists[name].orEmpty()
@@ -1083,7 +1108,7 @@ internal fun OnlinePlaylistDialog(
         Spacer(Modifier.height(10.dp))
         if (customNames.isNotEmpty()) {
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                items(customNames, key = { it }) { list ->
+                items(customNames, key = { it }, contentType = { "playlist-pick" }) { list ->
                     val songs = shelf.lists[list].orEmpty()
                     val included = songs.any { it.key == song.key }
                     Row(
@@ -1190,7 +1215,7 @@ internal fun CreateOnlinePlaylistDialog(
 internal fun SourceDialog(state: OnlineState, actions: OnlineActions) {
     LiquidModalContainer(onDismiss = actions::dismissAlternatives, maxWidth = 480.dp) {
         Text(
-            "换源 · ${state.alternativesSource.label}",
+            "其他版本",
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
             color = Palette.TextPrimary,
@@ -1222,7 +1247,7 @@ internal fun SourceDialog(state: OnlineState, actions: OnlineActions) {
                     Modifier.fillMaxWidth().heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(state.alternativesSongs, key = { it.key }) { song ->
+                    items(state.alternativesSongs, key = { it.key }, contentType = { "alternative-track" }) { song ->
                         val thumbnail by produceState<ImageBitmap?>(null, song.key) {
                             value = actions.thumbnail(song)
                         }
@@ -1245,15 +1270,19 @@ internal fun SourceDialog(state: OnlineState, actions: OnlineActions) {
                                 cornerRadius = 10.dp,
                             )
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                val aliasColor = Palette.TextSecondary
+                                val displayTitle = remember(song.title, song.alias, aliasColor) {
+                                    formattedSongTitle(song.title, song.alias, aliasColor)
+                                }
                                 Text(
-                                    song.title,
+                                    displayTitle,
                                     color = Palette.TextPrimary,
                                     style = MaterialTheme.typography.titleSmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    listOf(song.artist.ifBlank { "未知艺人" }, song.source.label).joinToString(" · "),
+                                    song.artist.ifBlank { "未知艺人" },
                                     color = Palette.TextSecondary,
                                     style = MaterialTheme.typography.bodySmall,
                                     maxLines = 1,
