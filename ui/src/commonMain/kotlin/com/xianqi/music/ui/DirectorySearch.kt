@@ -296,8 +296,15 @@ internal fun directoryRows(source: MusicSource, body: String): List<OnlineSong> 
                 if (access?.field("stream").equals("false", ignoreCase = true)) return@mapNotNull null
                 val id = row.field("id")
                 if (!SAAVN_ID_REGEX.matches(id)) return@mapNotNull null
-                val artwork = (row["artwork"] as? JsonObject)?.field("480x480").orEmpty()
-                OnlineSong(id, row.field("title"), (row["user"] as? JsonObject)?.field("name").orEmpty(), source, artwork)
+                val artObj = row["artwork"] as? JsonObject
+                val artwork = artObj?.field("480x480").orEmpty().ifBlank { artObj?.field("150x150").orEmpty() }
+                val mirrors = (artObj?.get("mirrors") as? JsonArray).orEmpty()
+                    .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+                    .take(4)
+                OnlineSong(
+                    id, row.field("title"), (row["user"] as? JsonObject)?.field("name").orEmpty(),
+                    source, artwork, artworkMirrors = mirrors,
+                )
             }
             MusicSource.JioSaavn -> {
                 val more = row["more_info"] as? JsonObject

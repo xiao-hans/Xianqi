@@ -172,6 +172,42 @@ object CoverUrlRules {
         return audiusContentPathRegex.matches(withoutScheme.substring(slashIdx))
     }
 
+    private fun extractOrigin(url: String): String? {
+        val normalized = normalizeHttpsUrl(url)
+        if (normalized.isEmpty() || '?' in normalized || '#' in normalized) return null
+        val withoutScheme = normalized.removePrefix("https://")
+        val origin = "https://" + withoutScheme.substringBefore('/')
+        return origin.takeIf(::isSafePublicHttpsUrl)
+    }
+
+    /** Returns primary cover URL followed by up to 3 distinct safe Audius mirror URLs. */
+    fun resolveCoverCandidates(
+        source: MusicSource,
+        artwork: String,
+        thumbnail: Boolean,
+        mirrors: List<String> = emptyList(),
+    ): List<CoverRequest> {
+        val primary = resolveCoverRequest(source, artwork, thumbnail) ?: return emptyList()
+        if (source != MusicSource.Audius || mirrors.isEmpty() || !isAudiusArtworkContentUrl(primary.url)) {
+            return listOf(primary)
+        }
+        val path = "/" + primary.url.removePrefix("https://").substringAfter('/')
+        val seen = mutableSetOf(primary.url)
+        return buildList {
+            add(primary)
+            for (rawMirror in mirrors.take(3)) {
+                val origin = extractOrigin(rawMirror) ?: continue
+                val candidateUrl = origin + path
+                if (isSafePublicHttpsUrl(candidateUrl) &&
+                    isAudiusArtworkContentUrl(candidateUrl) &&
+                    seen.add(candidateUrl)
+                ) {
+                    add(CoverRequest(candidateUrl, primary.referer))
+                }
+            }
+        }
+    }
+
     /** Full cover URL guard for native bridges: known CDN host OR strict Audius artwork content path. */
     fun isAllowedNativeCoverUrl(url: String): Boolean {
         if (!isSafePublicHttpsUrl(url)) return false

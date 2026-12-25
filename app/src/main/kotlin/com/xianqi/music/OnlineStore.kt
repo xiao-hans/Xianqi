@@ -18,6 +18,15 @@ internal class OnlineStore(private val prefs: SharedPreferences) {
                     val row = rows.optJSONObject(index) ?: return@mapNotNull null
                     val source = MusicSource.entries.firstOrNull { it.name == row.optString("source") }
                         ?: return@mapNotNull null
+                    val mirrorsArr = row.optJSONArray("mirrors")
+                    val mirrors = buildList {
+                        if (mirrorsArr != null) {
+                            for (m in 0 until minOf(mirrorsArr.length(), 4)) {
+                                val link = mirrorsArr.optString(m).trim()
+                                if (link.isNotEmpty()) add(link)
+                            }
+                        }
+                    }
                     OnlineSong(
                         row.optString("id"),
                         row.optString("title"),
@@ -25,6 +34,7 @@ internal class OnlineStore(private val prefs: SharedPreferences) {
                         source,
                         row.optString("art"),
                         row.optString("alias"),
+                        mirrors,
                     )
                 }
             },
@@ -43,7 +53,14 @@ internal class OnlineStore(private val prefs: SharedPreferences) {
                         .put("title", song.title)
                         .put("artist", song.artist)
                         .put("art", song.artwork)
-                        .put("alias", song.alias),
+                        .put("alias", song.alias)
+                        .apply {
+                            if (song.artworkMirrors.isNotEmpty()) {
+                                val arr = JSONArray()
+                                song.artworkMirrors.forEach { arr.put(it) }
+                                put("mirrors", arr)
+                            }
+                        },
                 )
             }
             root.put(name, rows)

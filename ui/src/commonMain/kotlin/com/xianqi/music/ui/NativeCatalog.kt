@@ -180,30 +180,37 @@ internal class NativeCatalog(
         background: Boolean,
         group: String,
     ): ImageBitmap? {
-        val req = CoverUrlRules.resolveCoverRequest(song.source, song.artwork, thumbnail) ?: return null
-        if (!CoverUrlRules.isAllowedNativeCoverUrl(req.url)) return null
-        val headers = buildMap {
-            put("User-Agent", ONLINE_USER_AGENT)
-            if (req.referer.isNotEmpty()) put("Referer", req.referer)
-        }
-        val b64 = try {
-            if (thumbnail) {
-                val lane = if (isSlowCoverSource(song.source)) slowThumbSlots else fastThumbSlots
-                lane.withPermit {
-                    fetchHost(HttpFetchSpec(req.url, headers, mode = "base64"), background = background, group = group)
+        val candidates = CoverUrlRules.resolveCoverCandidates(
+            song.source, song.artwork, thumbnail, song.artworkMirrors,
+        ).filter { CoverUrlRules.isAllowedNativeCoverUrl(it.url) }.take(3)
+        if (candidates.isEmpty()) return null
+        suspend fun attemptCandidates(): ImageBitmap? {
+            for (req in candidates) {
+                val headers = buildMap {
+                    put("User-Agent", ONLINE_USER_AGENT)
+                    if (req.referer.isNotEmpty()) put("Referer", req.referer)
                 }
-            } else {
-                fetchHost(HttpFetchSpec(req.url, headers, mode = "base64"), background = background, group = group)
+                val b64 = try {
+                    fetchHost(HttpFetchSpec(req.url, headers, mode = "base64"), background = background, group = group)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    ""
+                }
+                if (b64.isBlank()) continue
+                val bytes = runCatching { Base64.decode(b64.trim()) }.getOrNull() ?: continue
+                val decoded = withContext(workDispatcher) {
+                    decodeCoverBytes(bytes, thumbnail = thumbnail)
+                }
+                if (decoded != null) return decoded
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            ""
+            return null
         }
-        if (b64.isBlank()) return null
-        val bytes = runCatching { Base64.decode(b64.trim()) }.getOrNull() ?: return null
-        return withContext(workDispatcher) {
-            decodeCoverBytes(bytes, thumbnail = thumbnail)
+        return if (thumbnail) {
+            val lane = if (isSlowCoverSource(song.source)) slowThumbSlots else fastThumbSlots
+            lane.withPermit { attemptCandidates() }
+        } else {
+            attemptCandidates()
         }
     }
 

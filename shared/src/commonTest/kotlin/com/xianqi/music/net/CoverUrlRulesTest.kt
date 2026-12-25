@@ -90,4 +90,45 @@ class CoverUrlRulesTest {
         assertFalse(CoverUrlRules.isAllowedNativeCoverUrl("https://node99.new-validator.example/content/../150x150.jpg"))
         assertFalse(CoverUrlRules.isAllowedNativeCoverUrl("https://127.0.0.1/content/$cid/150x150.jpg"))
     }
+
+    @Test fun audiusCandidatesIncludeDistinctSafeMirrorsAndDropUnsafeOnes() {
+        val cid = "baeaaaiqseblz6zzy5zyvctdpgno7sw43ucqglrpo2mymwkdvrmjhldbnja5ge"
+        val primary = "https://audius-content-6.figment.io/content/$cid/480x480.jpg"
+        val mirrors = listOf(
+            "https://audius-content-6.figment.io",
+            "https://val008.open-audio-validator.com",
+            "http://127.0.0.1",
+            "https://cn0.mainnet.audiusindex.org/",
+            "https://192.168.1.1",
+        )
+        val candidates = CoverUrlRules.resolveCoverCandidates(
+            MusicSource.Audius,
+            primary,
+            thumbnail = true,
+            mirrors = mirrors,
+        )
+        assertEquals(
+            listOf(
+                "https://audius-content-6.figment.io/content/$cid/150x150.jpg",
+                "https://val008.open-audio-validator.com/content/$cid/150x150.jpg",
+            ),
+            candidates.map { it.url },
+        )
+        val candidates3 = CoverUrlRules.resolveCoverCandidates(
+            MusicSource.Audius,
+            primary,
+            thumbnail = true,
+            mirrors = listOf(
+                "https://audius-content-6.figment.io",
+                "https://val008.open-audio-validator.com",
+                "https://cn0.mainnet.audiusindex.org/",
+                "http://127.0.0.1",
+            ),
+        )
+        assertEquals(3, candidates3.size)
+        assertEquals(
+            "https://cn0.mainnet.audiusindex.org/content/$cid/150x150.jpg",
+            candidates3[2].url,
+        )
+    }
 }

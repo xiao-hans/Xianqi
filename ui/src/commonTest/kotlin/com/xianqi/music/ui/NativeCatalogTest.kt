@@ -469,4 +469,48 @@ class NativeCatalogTest {
         assertNull(evilResult)
         assertEquals(countBeforeEvil, commands.count { it.first == "fetch" })
     }
+
+    @Test fun audiusDirectoryParsesMirrorsAndThumbnailFailsOverToMirror() {
+        val cid = "baeaaaiqseblz6zzy5zyvctdpgno7sw43ucqglrpo2mymwkdvrmjhldbnja5ge"
+        val rows = directoryRows(
+            MusicSource.Audius,
+            """{"data":[{
+                "id":"aud1",
+                "title":"Mirror Song",
+                "is_streamable":true,
+                "user":{"name":"DJ"},
+                "artwork":{
+                    "480x480":"https://v.monophonic.digital/content/$cid/480x480.jpg",
+                    "mirrors":[
+                        "https://val008.open-audio-validator.com",
+                        "https://cn0.mainnet.audiusindex.org"
+                    ]
+                }
+            }]}""",
+        )
+        assertEquals(1, rows.size)
+        val song = rows.single()
+        assertEquals(
+            listOf("https://val008.open-audio-validator.com", "https://cn0.mainnet.audiusindex.org"),
+            song.artworkMirrors,
+        )
+
+        val commands = mutableListOf<Triple<String, String, String>>()
+        val host = NativeCatalog(
+            send = { command, key, value -> commands.add(Triple(command, key, value)) },
+            mainDispatcher = Dispatchers.Unconfined,
+            workDispatcher = Dispatchers.Unconfined,
+            gate = ConcurrencyGate(limit = 12, reservedForForeground = 4),
+        )
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        scope.launch { host.thumbnail(song) }
+        val primaryFetch = commands.last { it.first == "fetch" }
+        assertTrue("v.monophonic.digital/content/$cid/150x150.jpg" in primaryFetch.third)
+
+        // Primary fails (empty response) -> automatically fails over to mirror #1!
+        host.receive("fetch", primaryFetch.second, "")
+        val mirrorFetch = commands.last { it.first == "fetch" && it.second != primaryFetch.second }
+        assertTrue("val008.open-audio-validator.com/content/$cid/150x150.jpg" in mirrorFetch.third)
+        host.receive("fetch", mirrorFetch.second, "")
+    }
 }

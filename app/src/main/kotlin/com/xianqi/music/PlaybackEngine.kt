@@ -332,6 +332,18 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
                                         }
                                     }
                                 }
+                            } else if (section == Chart.Trending && list.isNotEmpty()) {
+                                // Pre-warm top 4 Audius covers in the isolated 2-slot slow lane.
+                                list.take(4).forEach { song ->
+                                    launch {
+                                        try {
+                                            thumbnail(song)
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

@@ -632,7 +632,7 @@ final class XianqiHostSingleton: ObservableObject {
             }
             return
         }
-        var request = URLRequest(url: url, timeoutInterval: isCoverFetch ? 6 : 10)
+        var request = URLRequest(url: url, timeoutInterval: isCoverFetch ? 8 : 10)
         request.httpShouldHandleCookies = false
         for (k, v) in headers {
             request.setValue(v, forHTTPHeaderField: k)

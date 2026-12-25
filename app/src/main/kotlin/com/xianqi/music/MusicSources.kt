@@ -34,6 +34,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.Locale
 import kotlin.math.round
@@ -169,9 +171,21 @@ internal class MusicSources(
                 ) return@mapNotNull null
                 val title = row.optString("title")
                 if (title.isBlank() || !id.matches(SAAVN_ID_REGEX)) return@mapNotNull null
+                val artObj = row.optJSONObject("artwork")
+                val artwork = artObj?.optString("480x480").orEmpty()
+                    .ifBlank { artObj?.optString("150x150").orEmpty() }
+                val mirrorArr = artObj?.optJSONArray("mirrors")
+                val mirrors = buildList {
+                    if (mirrorArr != null) {
+                        for (m in 0 until minOf(mirrorArr.length(), 4)) {
+                            val link = mirrorArr.optString(m).trim()
+                            if (link.isNotEmpty()) add(link)
+                        }
+                    }
+                }
                 return@mapNotNull OnlineSong(
                     id, title, row.optJSONObject("user")?.optString("name").orEmpty(),
-                    source, row.optJSONObject("artwork")?.optString("480x480").orEmpty(),
+                    source, artwork, artworkMirrors = mirrors,
                 )
             }
             if (source == MusicSource.Cloud && row.has("fee")) {
@@ -399,6 +413,9 @@ internal class MusicSources(
         }
     }
 
+    private fun isSlowOverseasSource(source: MusicSource): Boolean =
+        source == MusicSource.Audius || source == MusicSource.JioSaavn || source == MusicSource.CcMixter
+
     fun cachedCoverBitmap(song: OnlineSong, thumbnail: Boolean = false): androidx.compose.ui.graphics.ImageBitmap? {
         val cache = diskCache ?: return null
         val req = CoverUrlRules.resolveCoverRequest(song.source, song.artwork, thumbnail) ?: return null
@@ -424,12 +441,12 @@ internal class MusicSources(
             }
             val primary = normalizeKuwoCoverUrl(raw, thumbnail)
             if (primary.isBlank()) return null
-            val image = runCatching { downloadBitmap(primary, thumbnail) }.getOrNull()
+            val image = runCatching { downloadBitmap(primary, thumbnail, slowOverseas = false) }.getOrNull()
             if (image != null) return image
             if (!thumbnail && song.artwork.isNotBlank()) {
                 val fallback = normalizeKuwoCoverUrl(song.artwork, thumbnail = true)
                 if (fallback.isNotBlank() && fallback != primary) {
-                    return runCatching { downloadBitmap(fallback, thumbnail) }.getOrNull()
+                    return runCatching { downloadBitmap(fallback, thumbnail, slowOverseas = false) }.getOrNull()
                 }
             }
             return null
@@ -440,34 +457,74 @@ internal class MusicSources(
         } else {
             song.artwork
         }
-        val req = CoverUrlRules.resolveCoverRequest(song.source, artwork, thumbnail) ?: return null
-        val headers = if (req.referer.isNotEmpty()) mapOf("Referer" to req.referer) else emptyMap()
-        return downloadBitmap(req.url, thumbnail, headers)
+        val candidates = CoverUrlRules.resolveCoverCandidates(
+            song.source, artwork, thumbnail, song.artworkMirrors,
+        )
+        if (candidates.isEmpty()) return null
+        val cacheKey = candidates.first().url
+        diskCache?.getCoverBytes(cacheKey)?.let { cached ->
+            decodeBitmap(cached, thumbnail)?.let { return it }
+        }
+        val slowOverseas = isSlowOverseasSource(song.source)
+        for (req in candidates.take(3)) {
+            val headers = if (req.referer.isNotEmpty()) mapOf("Referer" to req.referer) else emptyMap()
+            try {
+                val bitmap = downloadBitmap(
+                    link = req.url,
+                    thumbnail = thumbnail,
+                    extraHeaders = headers,
+                    cacheKey = cacheKey,
+                    slowOverseas = slowOverseas,
+                )
+                if (bitmap != null) return bitmap
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: InterruptedIOException) {
+                if (e !is SocketTimeoutException && Thread.currentThread().isInterrupted) throw e
+            } catch (_: Exception) {
+                // Fall over to next mirror candidate.
+            }
+        }
+        return null
     }
 
     private fun downloadBitmap(
         link: String,
         thumbnail: Boolean,
         extraHeaders: Map<String, String> = emptyMap(),
+        cacheKey: String = link,
+        slowOverseas: Boolean = false,
     ): androidx.compose.ui.graphics.ImageBitmap? {
-        diskCache?.getCoverBytes(link)?.let { cached ->
+        diskCache?.getCoverBytes(cacheKey)?.let { cached ->
             decodeBitmap(cached, thumbnail)?.let { return it }
         }
         val headers = buildMap {
             put("User-Agent", ONLINE_USER_AGENT)
             putAll(extraHeaders)
         }
+        val connectMs = when {
+            slowOverseas && thumbnail -> 5_500
+            slowOverseas -> 6_000
+            thumbnail -> 3_500
+            else -> 5_000
+        }
+        val readMs = when {
+            slowOverseas && thumbnail -> 7_000
+            slowOverseas -> 8_000
+            thumbnail -> 4_000
+            else -> 7_000
+        }
         val bytes = HttpTransport.openAndRun(
             url = URL(checkedUrl(link).toString()),
-            connectTimeoutMs = if (thumbnail) 3_500 else 5_000,
-            readTimeoutMs = if (thumbnail) 4_000 else 7_000,
+            connectTimeoutMs = connectMs,
+            readTimeoutMs = readMs,
             followRedirects = true,
             headers = headers,
         ) { connection ->
             HttpTransport.readBytes64K(connection, maxBytes = 4_000_000)
         }
         val bitmap = decodeBitmap(bytes, thumbnail) ?: return null
-        diskCache?.putCoverBytes(link, bytes)
+        diskCache?.putCoverBytes(cacheKey, bytes)
         return bitmap
     }
 

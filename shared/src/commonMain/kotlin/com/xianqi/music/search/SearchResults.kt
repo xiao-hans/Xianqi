@@ -24,6 +24,7 @@ data class OnlineSong(
     val source: MusicSource,
     val artwork: String = "",
     val alias: String = "",
+    val artworkMirrors: List<String> = emptyList(),
 ) {
     val libraryId: Long? get() = if (source == MusicSource.Library) id.toLongOrNull() else null
     val key get() = "${source.name}:$id"

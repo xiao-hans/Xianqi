@@ -206,4 +206,28 @@ class NetworkAccelerationTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun audiusTrendingCoversLoadWithMirrorFailover(): Unit = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("livePlayback") == "true")
+        val songs = client.chart(com.xianqi.music.ui.Chart.Trending)
+        assertTrue("Expected non-empty Audius trending list", songs.isNotEmpty())
+        assertTrue(
+            "Expected at least one Audius track with artworkMirrors",
+            songs.any { it.artworkMirrors.isNotEmpty() },
+        )
+        val startMs = System.currentTimeMillis()
+        var loaded = 0
+        for (song in songs.take(6)) {
+            val bitmap = runCatching { client.cover(song, thumbnail = true) }.getOrNull()
+            if (bitmap != null) loaded++
+            Log.i(
+                "NetAccelTest",
+                "Audius cover id=${song.id} mirrors=${song.artworkMirrors.size} ok=${bitmap != null}",
+            )
+        }
+        val totalMs = System.currentTimeMillis() - startMs
+        Log.i("NetAccelTest", "Audius covers loaded=$loaded/6 totalMs=$totalMs")
+        assertTrue("Expected >= 5/6 Audius covers loaded, got $loaded/6", loaded >= 5)
+    }
 }
