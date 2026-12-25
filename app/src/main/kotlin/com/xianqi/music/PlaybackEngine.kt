@@ -105,12 +105,20 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
     private var onlineTrack: Track? = null
     private var cover: androidx.compose.ui.graphics.ImageBitmap? = null
     private var metadataJob: Job? = null
+    private var activeMetaGroup: String? = null
     private val thumbnails = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(96)
     private val thumbnailSlots = Semaphore(3)
     private val thumbnailInFlight = ConcurrentHashMap<String, Deferred<androidx.compose.ui.graphics.ImageBitmap?>>()
     private var fallbackJob: Job? = null
     private var attemptedFallback = false
-    private val client by lazy { MusicSources { endpoints.getString(it.name, "").orEmpty() } }
+    private val coverLyricsCache by lazy { CoverLyricsDiskCache(appContext.cacheDir) }
+    private val client by lazy {
+        MusicSources(diskCache = coverLyricsCache) { endpoints.getString(it.name, "").orEmpty() }
+    }
+    private val networkRunner = object : NetworkIoRunner {
+        override suspend fun <T> run(background: Boolean, group: String, block: () -> T): T? =
+            runNetworkIo(background = background, group = group, block = block)
+    }
     private val items: List<PlaybackItem>
         get() = streams.ifEmpty { localItems }
 
@@ -161,6 +169,35 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
         }
     }
 
+    private suspend fun loadLyricsCached(
+        song: OnlineSong,
+        background: Boolean,
+        group: String,
+    ): String {
+        lyricsCache.getIfFresh(song.key)?.let { return it }
+        val disk = withContext(Dispatchers.IO) { coverLyricsCache.getLyrics(song.key) }
+        when (disk) {
+            is CoverLyricsDiskCache.LyricsCacheEntry.Hit -> {
+                lyricsCache.put(song.key, disk.text)
+                return disk.text
+            }
+            CoverLyricsDiskCache.LyricsCacheEntry.AuthoritativeEmpty -> return ""
+            null -> Unit
+        }
+        return lyricsCache.getOrLoad(
+            key = song.key,
+            shouldCache = { it.isNotBlank() },
+        ) {
+            val outcome = client.lyricsFast(song, background = background, group = group, runner = networkRunner)
+            if (outcome.text.isNotBlank()) {
+                withContext(Dispatchers.IO) { coverLyricsCache.putLyricsHit(song.key, outcome.text) }
+            } else if (outcome.authoritative) {
+                withContext(Dispatchers.IO) { coverLyricsCache.putLyricsMiss(song.key) }
+            }
+            outcome.text
+        }
+    }
+
     private fun cancelPrefetch() {
         prefetchJob?.cancel()
         prefetchJob = null
@@ -182,12 +219,54 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
         prefetchJob = scope.launch {
             delay(350L)
             if (playback.token != origin || player.currentMediaItem?.mediaId != entryId) return@launch
-            try {
-                resolveStreamCached(nextSong, background = true, group = PREFETCH_GROUP)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Silent background prefetch failures never surface to UI.
+            coroutineScope {
+                launch {
+                    try {
+                        resolveStreamCached(nextSong, background = true, group = PREFETCH_GROUP)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Silent background prefetch failures never surface to UI.
+                    }
+                }
+                launch {
+                    try {
+                        if (thumbnails.get(nextSong.key) == null) {
+                            val cached = withContext(Dispatchers.IO) {
+                                client.cachedCoverBitmap(nextSong, thumbnail = true)
+                            }
+                            if (cached != null) {
+                                thumbnails.put(nextSong.key, cached)
+                            } else {
+                                val fetched = runNetworkIo(background = true, group = PREFETCH_GROUP) {
+                                    client.cover(nextSong, thumbnail = true)
+                                }
+                                if (fetched != null) thumbnails.put(nextSong.key, fetched)
+                            }
+                        }
+                        val fullCached = withContext(Dispatchers.IO) {
+                            client.cachedCoverBitmap(nextSong, thumbnail = false)
+                        }
+                        if (fullCached == null) {
+                            runNetworkIo(background = true, group = PREFETCH_GROUP) {
+                                client.cover(nextSong, thumbnail = false)
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Silent cover prefetch failures never surface to UI.
+                    }
+                }
+                launch {
+                    try {
+                        loadLyricsCached(nextSong, background = true, group = PREFETCH_GROUP)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Silent lyrics prefetch failures never surface to UI.
+                    }
+                }
             }
         }
     }
@@ -848,6 +927,12 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
             thumbnails.get(key)?.let { return it }
             thumbnailInFlight[key]?.let { return@synchronized it }
             val created = scope.async(Dispatchers.IO) {
+                thumbnails.get(key)?.let { return@async it }
+                val disk = client.cachedCoverBitmap(song, thumbnail = true)
+                if (disk != null) {
+                    thumbnails.put(key, disk)
+                    return@async disk
+                }
                 thumbnailSlots.withPermit {
                     thumbnails.get(key)?.let { return@withPermit it }
                     val image = try {
@@ -1546,22 +1631,22 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
         fallbackJob?.cancel()
         attemptedFallback = false
         metadataJob?.cancel()
-        cover = null
+        activeMetaGroup?.let { prev ->
+            activeMetaGroup = null
+            scope.launch { ConcurrencyGate.outbound.cancelQueued(prev) }
+        }
         onlineTrack = null
         val song = streams.firstOrNull { it.entry.id == entryId && it.trackId == null }?.song
+        // Seed synchronously from in-memory thumbnail cache so track transitions never flash empty.
+        cover = song?.let { thumbnails.get(it.key) }
         if (song != null) {
+            val metaGroup = "meta:$entryId"
+            activeMetaGroup = metaGroup
             onlineTrack = Track(-1L, song.title, song.artist, "在线歌曲")
             metadataJob = scope.launch {
                 launch {
                     val lyrics = try {
-                        lyricsCache.getOrLoad(
-                            key = song.key,
-                            shouldCache = { it.isNotBlank() },
-                        ) {
-                            runNetworkIo(background = false, group = "meta:$entryId") {
-                                client.lyrics(song)
-                            }.orEmpty()
-                        }
+                        loadLyricsCached(song, background = false, group = metaGroup)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -1573,27 +1658,61 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
                     }
                 }
                 launch {
+                    val fullDisk = try {
+                        withContext(Dispatchers.IO) { client.cachedCoverBitmap(song, thumbnail = false) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (playback.token == origin && player.currentMediaItem?.mediaId == entryId && fullDisk != null) {
+                        cover = fullDisk
+                        refresh()
+                        launch {
+                            try {
+                                updateSessionArtwork(entryId, origin, fullDisk)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                            }
+                        }
+                        return@launch
+                    }
+                    if (playback.token == origin && player.currentMediaItem?.mediaId == entryId && cover == null) {
+                        val thumbDisk = try {
+                            withContext(Dispatchers.IO) { client.cachedCoverBitmap(song, thumbnail = true) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (thumbDisk != null && playback.token == origin && player.currentMediaItem?.mediaId == entryId) {
+                            thumbnails.put(song.key, thumbDisk)
+                            if (cover == null) {
+                                cover = thumbDisk
+                                refresh()
+                            }
+                        }
+                    }
                     val bitmap = try {
-                        runNetworkIo(background = false, group = "meta:$entryId") {
-                            client.cover(song)
+                        runNetworkIo(background = false, group = metaGroup) {
+                            client.cover(song, thumbnail = false)
                         }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
                         null
                     }
-                    if (playback.token == origin && player.currentMediaItem?.mediaId == entryId) {
+                    if (playback.token == origin && player.currentMediaItem?.mediaId == entryId && bitmap != null) {
                         cover = bitmap
                         refresh()
-                        if (bitmap != null) {
-                            launch {
-                                try {
-                                    updateSessionArtwork(entryId, origin, bitmap)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: Exception) {
-                                    // Non-critical notification artwork update must not affect playback or UI cover.
-                                }
+                        launch {
+                            try {
+                                updateSessionArtwork(entryId, origin, bitmap)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                // Non-critical notification artwork update must not affect playback or UI cover.
                             }
                         }
                     }

@@ -20,6 +20,80 @@ const ALLOWED_REFERERS: string[] = [
 ];
 
 const KUWO_VIP_NOTICE_PATH = '/588957081.mp3';
+const COVER_MAX_BYTES = 1500000;
+const COVER_CACHE_BUDGET_BYTES = 48 * 1024 * 1024;
+const LYRICS_CACHE_BUDGET_BYTES = 12 * 1024 * 1024;
+const NET_CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function isAllowedCoverHost(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  if (h.length === 0) {
+    return false;
+  }
+  return h.endsWith('.music.126.net') ||
+    h.endsWith('.kuwo.cn') ||
+    h.endsWith('.hdslb.com') ||
+    h.endsWith('.saavncdn.com') ||
+    h.endsWith('.audius.co') ||
+    h.endsWith('.audius.rocks') ||
+    h.endsWith('.creatornode.audius.co') ||
+    h.endsWith('.audius-content.xyz');
+}
+
+function isNeteaseLyricUrl(url: string, host: string): boolean {
+  return host === 'music.163.com' && url.includes('/api/song/lyric?');
+}
+
+function cacheKeyHex(raw: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= (ch + i) & 0xffff;
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
+}
+
+function bytesToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const len = bytes.length;
+  let out = '';
+  for (let i = 0; i < len; i += 3) {
+    const b0 = bytes[i];
+    const b1 = i + 1 < len ? bytes[i + 1] : 0;
+    const b2 = i + 2 < len ? bytes[i + 2] : 0;
+    const triplet = (b0 << 16) | (b1 << 8) | b2;
+    out += BASE64_CHARS.charAt((triplet >>> 18) & 0x3f);
+    out += BASE64_CHARS.charAt((triplet >>> 12) & 0x3f);
+    out += i + 1 < len ? BASE64_CHARS.charAt((triplet >>> 6) & 0x3f) : '=';
+    out += i + 2 < len ? BASE64_CHARS.charAt(triplet & 0x3f) : '=';
+  }
+  return out;
+}
+
+function getHeaderValueIgnoreCase(headers: rcp.ResponseHeaders | undefined, name: string): string {
+  if (headers === undefined) {
+    return '';
+  }
+  const target = name.toLowerCase();
+  const keys = Object.keys(headers);
+  for (const k of keys) {
+    if (k.toLowerCase() === target) {
+      const value = headers[k];
+      if (typeof value === 'string') {
+        return value;
+      }
+      if (Array.isArray(value) && value.length > 0 && typeof value[0] === 'string') {
+        return value[0];
+      }
+    }
+  }
+  return '';
+}
 
 interface FetchSpecPayload {
   url?: string;
@@ -171,6 +245,12 @@ interface ActiveRcpRequest {
   request: rcp.Request;
 }
 
+interface CacheFileEntry {
+  path: string;
+  size: number;
+  mtime: number;
+}
+
 class CatalogHost {
   private files: string[] = [];
   private file: fs.File | null = null;
@@ -181,6 +261,121 @@ class CatalogHost {
   private redirectSession: rcp.Session | null = null;
   private activeRequests: Map<string, ActiveRcpRequest> = new Map();
   private cancelledKeys: Set<string> = new Set();
+  private cacheDir: string = '';
+
+  setCacheDir(dir: string): void {
+    if (dir.trim().length > 0) {
+      this.cacheDir = dir;
+    }
+  }
+
+  private ensureSubDir(subDir: string): string | null {
+    if (this.cacheDir.length === 0) {
+      return null;
+    }
+    const base = `${this.cacheDir}/xianqi_net_cache`;
+    const target = `${base}/${subDir}`;
+    try {
+      if (!fs.accessSync(base)) {
+        fs.mkdirSync(base);
+      }
+      if (!fs.accessSync(target)) {
+        fs.mkdirSync(target);
+      }
+      return target;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  private readCacheBytes(subDir: string, fileName: string): ArrayBuffer | null {
+    if (this.cacheDir.length === 0) {
+      return null;
+    }
+    const path = `${this.cacheDir}/xianqi_net_cache/${subDir}/${fileName}`;
+    try {
+      if (!fs.accessSync(path)) {
+        return null;
+      }
+      const stat = fs.statSync(path);
+      const ageMs = Date.now() - stat.mtime * 1000;
+      if (stat.size <= 0 || ageMs < 0 || ageMs > NET_CACHE_TTL_MS) {
+        fs.unlinkSync(path);
+        return null;
+      }
+      const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
+      try {
+        const buffer = new ArrayBuffer(stat.size);
+        fs.readSync(file.fd, buffer);
+        return buffer;
+      } finally {
+        fs.closeSync(file.fd);
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  private writeCacheBytes(subDir: string, fileName: string, data: ArrayBuffer, maxBytes: number): void {
+    const dir = this.ensureSubDir(subDir);
+    if (dir === null || data.byteLength <= 0) {
+      return;
+    }
+    const target = `${dir}/${fileName}`;
+    const tmp = `${target}.${Date.now()}.tmp`;
+    try {
+      const file = fs.openSync(tmp, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(file.fd, data);
+      } finally {
+        fs.closeSync(file.fd);
+      }
+      fs.renameSync(tmp, target);
+      this.pruneCacheDir(dir, maxBytes);
+    } catch (_) {
+      try {
+        if (fs.accessSync(tmp)) {
+          fs.unlinkSync(tmp);
+        }
+      } catch (_ignored) {
+      }
+    }
+  }
+
+  private pruneCacheDir(dir: string, maxBytes: number): void {
+    try {
+      const names = fs.listFileSync(dir);
+      const entries: CacheFileEntry[] = [];
+      let total = 0;
+      for (const name of names) {
+        if (name.endsWith('.tmp')) {
+          continue;
+        }
+        const path = `${dir}/${name}`;
+        try {
+          const stat = fs.statSync(path);
+          total += stat.size;
+          entries.push({ path, size: stat.size, mtime: stat.mtime });
+        } catch (_) {
+        }
+      }
+      if (total <= maxBytes) {
+        return;
+      }
+      entries.sort((a, b) => a.mtime - b.mtime);
+      for (const entry of entries) {
+        try {
+          fs.unlinkSync(entry.path);
+          total -= entry.size;
+          if (total <= maxBytes) {
+            break;
+          }
+        } catch (_) {
+        }
+      }
+    } catch (_) {
+    }
+  }
 
   private getFetchSession(): rcp.Session {
     if (this.fetchSession === null) {
@@ -220,7 +415,9 @@ class CatalogHost {
 
   send(command: string, key: string, value: string): void {
     if (command === 'search') {
-      this.fetchBody('search', key, value, {}).catch(() => {
+      const emptyHeaders: Record<string, string> = {};
+      const searchHost = extractHost(value) ?? '';
+      this.fetchBody('search', key, value, searchHost, emptyHeaders).catch(() => {
         if (!this.cancelledKeys.delete(key)) {
           nativeHost.catalogEvent('search', key, '');
         }
@@ -261,18 +458,69 @@ class CatalogHost {
       throw new Error('Unsafe URL');
     }
     const host = extractHost(url);
-    if (host === null || !ALLOWED_FETCH_HOSTS.includes(host)) {
+    const isCoverFetch = mode === 'base64';
+    if (host === null || (isCoverFetch ? !isAllowedCoverHost(host) : !ALLOWED_FETCH_HOSTS.includes(host))) {
       throw new Error('Unknown catalog');
     }
-    const headers = sanitizeHeaders(spec.headers, host, true);
+    const headers = sanitizeHeaders(spec.headers, host, !isCoverFetch);
     if (mode === 'resolve_redirect') {
       const resolved = await this.resolveRedirect(key, url, headers);
       if (this.cancelledKeys.delete(key)) {
         return;
       }
       nativeHost.catalogEvent('fetch', key, resolved);
+    } else if (isCoverFetch) {
+      await this.fetchCoverBase64('fetch', key, url, headers);
     } else {
-      await this.fetchBody('fetch', key, url, headers);
+      await this.fetchBody('fetch', key, url, host, headers);
+    }
+  }
+
+  private async fetchCoverBase64(
+    eventName: string,
+    key: string,
+    url: string,
+    headers: Record<string, string>
+  ): Promise<void> {
+    if (this.cancelledKeys.delete(key)) {
+      return;
+    }
+    const fileName = `${cacheKeyHex(url)}.img`;
+    const cached = this.readCacheBytes('covers', fileName);
+    if (cached !== null) {
+      if (this.cancelledKeys.delete(key)) {
+        return;
+      }
+      nativeHost.catalogEvent(eventName, key, bytesToBase64(cached));
+      return;
+    }
+    const session = this.getFetchSession();
+    const reqHeaders: rcp.RequestHeaders = {};
+    for (const k of Object.keys(headers)) {
+      reqHeaders[k] = headers[k];
+    }
+    const request = new rcp.Request(url, 'GET', reqHeaders);
+    this.activeRequests.set(key, { session, request });
+    try {
+      const response = await session.fetch(request);
+      if (this.cancelledKeys.delete(key)) {
+        return;
+      }
+      let body = '';
+      if (response.statusCode === 200 && response.body !== undefined) {
+        const mime = getHeaderValueIgnoreCase(response.headers, 'content-type').toLowerCase();
+        const mimeOk = mime.length === 0 || mime.startsWith('image/') || mime.startsWith('application/octet-stream');
+        if (mimeOk && response.body.byteLength > 0 && response.body.byteLength <= COVER_MAX_BYTES) {
+          this.writeCacheBytes('covers', fileName, response.body, COVER_CACHE_BUDGET_BYTES);
+          body = bytesToBase64(response.body);
+        }
+      }
+      nativeHost.catalogEvent(eventName, key, body);
+    } finally {
+      const current = this.activeRequests.get(key);
+      if (current !== undefined && current.request === request) {
+        this.activeRequests.delete(key);
+      }
     }
   }
 
@@ -280,17 +528,32 @@ class CatalogHost {
     eventName: string,
     key: string,
     url: string,
+    host: string,
     headers: Record<string, string>
   ): Promise<void> {
     if (!isSafePublicHttpsUrl(url)) {
       throw new Error('Unsafe URL');
     }
-    const host = extractHost(url);
-    if (host === null || !ALLOWED_FETCH_HOSTS.includes(host)) {
+    if (!ALLOWED_FETCH_HOSTS.includes(host)) {
       throw new Error('Unknown catalog');
     }
     if (this.cancelledKeys.delete(key)) {
       return;
+    }
+    const isLyric = isNeteaseLyricUrl(url, host);
+    const lyricFile = isLyric ? `${cacheKeyHex(url)}.lrc` : '';
+    if (isLyric) {
+      const cached = this.readCacheBytes('lyrics', lyricFile);
+      if (cached !== null) {
+        const text = this.decodeUtf8(cached);
+        if (text.length > 0) {
+          if (this.cancelledKeys.delete(key)) {
+            return;
+          }
+          nativeHost.catalogEvent(eventName, key, text);
+          return;
+        }
+      }
     }
     const session = this.getFetchSession();
     const reqHeaders: rcp.RequestHeaders = {};
@@ -308,6 +571,9 @@ class CatalogHost {
       if (response.statusCode === 200 &&
         (response.body === undefined || response.body.byteLength <= 2000000)) {
         body = response.toString() ?? '';
+        if (isLyric && response.body !== undefined && body.includes('"lrc"')) {
+          this.writeCacheBytes('lyrics', lyricFile, response.body, LYRICS_CACHE_BUDGET_BYTES);
+        }
       }
       nativeHost.catalogEvent(eventName, key, body);
     } finally {
@@ -316,6 +582,33 @@ class CatalogHost {
         this.activeRequests.delete(key);
       }
     }
+  }
+
+  private decodeUtf8(buffer: ArrayBuffer): string {
+    const bytes = new Uint8Array(buffer);
+    let out = '';
+    let i = 0;
+    while (i < bytes.length) {
+      const b0 = bytes[i++];
+      if (b0 < 0x80) {
+        out += String.fromCharCode(b0);
+      } else if ((b0 & 0xe0) === 0xc0 && i < bytes.length) {
+        const b1 = bytes[i++];
+        out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+      } else if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length) {
+        const b1 = bytes[i++];
+        const b2 = bytes[i++];
+        out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f));
+      } else if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length) {
+        const b1 = bytes[i++];
+        const b2 = bytes[i++];
+        const b3 = bytes[i++];
+        const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+        const offset = cp - 0x10000;
+        out += String.fromCharCode(0xd800 + (offset >>> 10), 0xdc00 + (offset & 0x3ff));
+      }
+    }
+    return out;
   }
 
   private async resolveRedirect(key: string, initialUrl: string, headers: Record<string, string>): Promise<string> {

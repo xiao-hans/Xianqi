@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import CommonCrypto
 import Foundation
 import UIKit
 import XianqiUI
@@ -64,6 +65,124 @@ private let allowedReferers: Set<String> = [
     "https://www.bilibili.com/",
     "https://ccmixter.org/",
 ]
+
+private func isAllowedCoverHost(_ host: String) -> Bool {
+    let h = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !h.isEmpty else { return false }
+    return h.hasSuffix(".music.126.net") ||
+        h.hasSuffix(".kuwo.cn") ||
+        h.hasSuffix(".hdslb.com") ||
+        h.hasSuffix(".saavncdn.com") ||
+        h.hasSuffix(".audius.co") ||
+        h.hasSuffix(".audius.rocks") ||
+        h.hasSuffix(".creatornode.audius.co") ||
+        h.hasSuffix(".audius-content.xyz")
+}
+
+private final class XianqiNetDiskCache {
+    static let shared = XianqiNetDiskCache()
+
+    private let ioQueue = DispatchQueue(label: "com.xianqi.music.netcache", qos: .utility)
+    private let coverDir: URL?
+    private let lyricsDir: URL?
+    private let maxCoverBytes: Int64 = 48 * 1024 * 1024
+    private let maxLyricsBytes: Int64 = 12 * 1024 * 1024
+    private let ttlSeconds: TimeInterval = 14 * 24 * 60 * 60
+
+    private init() {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("xianqi_net_cache", isDirectory: true)
+        coverDir = base?.appendingPathComponent("covers", isDirectory: true)
+        lyricsDir = base?.appendingPathComponent("lyrics", isDirectory: true)
+    }
+
+    func readCover(url: String) -> Data? {
+        guard let dir = coverDir else { return nil }
+        return readFile(dir.appendingPathComponent("\(sha256(url)).img"))
+    }
+
+    func writeCover(url: String, data: Data) {
+        guard let dir = coverDir, !data.isEmpty, data.count <= 1_500_000 else { return }
+        ioQueue.async { [weak self] in
+            self?.writeAtomic(dir: dir, name: "\(self?.sha256(url) ?? "").img", data: data, maxBytes: self?.maxCoverBytes ?? 0)
+        }
+    }
+
+    func readLyrics(url: String) -> String? {
+        guard let dir = lyricsDir,
+              let data = readFile(dir.appendingPathComponent("\(sha256(url)).lrc")),
+              let text = String(data: data, encoding: .utf8),
+              !text.isEmpty else {
+            return nil
+        }
+        return text
+    }
+
+    func writeLyrics(url: String, text: String) {
+        guard let dir = lyricsDir,
+              let data = text.data(using: .utf8),
+              !data.isEmpty,
+              data.count <= 256 * 1024 else { return }
+        ioQueue.async { [weak self] in
+            self?.writeAtomic(dir: dir, name: "\(self?.sha256(url) ?? "").lrc", data: data, maxBytes: self?.maxLyricsBytes ?? 0)
+        }
+    }
+
+    private func readFile(_ file: URL) -> Data? {
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: file.path),
+              let modified = attrs[.modificationDate] as? Date else {
+            return nil
+        }
+        if Date().timeIntervalSince(modified) > ttlSeconds {
+            try? fm.removeItem(at: file)
+            return nil
+        }
+        guard let data = try? Data(contentsOf: file), !data.isEmpty else {
+            return nil
+        }
+        try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+        return data
+    }
+
+    private func writeAtomic(dir: URL, name: String, data: Data, maxBytes: Int64) {
+        guard !name.isEmpty, name != ".img", name != ".lrc" else { return }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let target = dir.appendingPathComponent(name)
+        try? data.write(to: target, options: .atomic)
+        try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: target.path)
+        guard maxBytes > 0,
+              let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey], options: .skipsHiddenFiles) else {
+            return
+        }
+        var items: [(URL, Int64, Date)] = []
+        var total: Int64 = 0
+        for item in urls {
+            let values = try? item.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let size = Int64(values?.fileSize ?? 0)
+            let mod = values?.contentModificationDate ?? Date.distantPast
+            total += size
+            items.append((item, size, mod))
+        }
+        guard total > maxBytes else { return }
+        for (item, size, _) in items.sorted(by: { $0.2 < $1.2 }) {
+            if (try? fm.removeItem(at: item)) != nil {
+                total -= size
+                if total <= maxBytes { break }
+            }
+        }
+    }
+
+    private func sha256(_ raw: String) -> String {
+        let data = Data(raw.utf8)
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+        data.withUnsafeBytes { ptr in
+            _ = CC_SHA256(ptr.baseAddress, CC_LONG(data.count), &digest)
+        }
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+}
 
 private let kuwoVipNoticePath = "/588957081.mp3"
 
@@ -444,12 +563,35 @@ final class XianqiHostSingleton: ObservableObject {
     ) {
         guard let url = URL(string: urlString),
               isSafePublicHttpsUrl(url),
-              let host = url.host?.lowercased(),
-              allowedFetchHosts.contains(host) else {
+              let host = url.host?.lowercased() else {
             event(eventName, key, "")
             return
         }
-        let headers = sanitizeHeaders(rawHeaders, forHost: host, allowCookie: true)
+        let isCoverFetch = mode == "base64"
+        if isCoverFetch {
+            guard isAllowedCoverHost(host) else {
+                event(eventName, key, "")
+                return
+            }
+            if let cached = XianqiNetDiskCache.shared.readCover(url: urlString) {
+                if cancelledFetchKeys.remove(key) != nil { return }
+                event(eventName, key, cached.base64EncodedString())
+                return
+            }
+        } else {
+            guard allowedFetchHosts.contains(host) else {
+                event(eventName, key, "")
+                return
+            }
+        }
+        let isLyricFetch = !isCoverFetch && mode != "resolve_redirect" &&
+            host == "music.163.com" && url.path == "/api/song/lyric"
+        if isLyricFetch, let cached = XianqiNetDiskCache.shared.readLyrics(url: urlString) {
+            if cancelledFetchKeys.remove(key) != nil { return }
+            event(eventName, key, cached)
+            return
+        }
+        let headers = sanitizeHeaders(rawHeaders, forHost: host, allowCookie: !isCoverFetch)
         if mode == "resolve_redirect" {
             resolveRedirect(url: url, key: key, headers: headers, remainingHops: 5) { [weak self] finalUrl in
                 DispatchQueue.main.async {
@@ -461,7 +603,7 @@ final class XianqiHostSingleton: ObservableObject {
             }
             return
         }
-        var request = URLRequest(url: url, timeoutInterval: 10)
+        var request = URLRequest(url: url, timeoutInterval: isCoverFetch ? 8 : 10)
         request.httpShouldHandleCookies = false
         for (k, v) in headers {
             request.setValue(v, forHTTPHeaderField: k)
@@ -470,9 +612,20 @@ final class XianqiHostSingleton: ObservableObject {
             var body = ""
             if let http = response as? HTTPURLResponse,
                http.statusCode == 200,
-               let data = data,
-               data.count <= 2_000_000 {
-                body = String(data: data, encoding: .utf8) ?? ""
+               let data = data {
+                if isCoverFetch {
+                    let mime = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+                    let imageOk = mime.isEmpty || mime.hasPrefix("image/") || mime.hasPrefix("application/octet-stream")
+                    if imageOk && !data.isEmpty && data.count <= 1_500_000 {
+                        XianqiNetDiskCache.shared.writeCover(url: urlString, data: data)
+                        body = data.base64EncodedString()
+                    }
+                } else if data.count <= 2_000_000 {
+                    body = String(data: data, encoding: .utf8) ?? ""
+                    if isLyricFetch && !body.isEmpty && body.contains("\"lrc\"") {
+                        XianqiNetDiskCache.shared.writeLyrics(url: urlString, text: body)
+                    }
+                }
             }
             let result = body
             DispatchQueue.main.async {

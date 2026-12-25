@@ -329,4 +329,98 @@ class NativeCatalogTest {
         val cancelledTickets = commands.filter { it.first == "cancelFetch" }.map { it.second }.toSet()
         assertTrue(cancelledTickets.containsAll(oldTickets))
     }
+
+    @Test fun playSongRacesLyricsCandidatesAndPrefetchesNextSongCoverAndLyrics() {
+        val commands = mutableListOf<Triple<String, String, String>>()
+        val host = NativeCatalog(
+            send = { command, key, value -> commands.add(Triple(command, key, value)) },
+            mainDispatcher = Dispatchers.Unconfined,
+            workDispatcher = Dispatchers.Unconfined,
+            gate = ConcurrencyGate(limit = 12, reservedForForeground = 4),
+            prefetchDelayMs = 0L,
+        )
+        val songA = OnlineSong(
+            "BV1xx411c7mD", "【Hi-Res】《晴天》- 周杰伦", "UP主", MusicSource.Bilibili,
+            artwork = "https://i0.hdslb.com/bfs/archive/a.jpg",
+        )
+        val songB = OnlineSong(
+            "202", "Faded", "Alan Walker", MusicSource.Cloud,
+            artwork = "https://p1.music.126.net/b/cover.jpg",
+        )
+        host.searchOnline("demo")
+        val batch = commands.filter { it.first == "fetch" }
+        val biliSpi = batch.first { "finger/spi" in it.third }
+        val cloudSearch = batch.first { "music.163.com" in it.third }
+        val kuwoSearch = batch.first { "search.kuwo.cn" in it.third }
+        val audiusSearch = batch.first { "api.audius.co" in it.third }
+        val saavnSearch = batch.first { "jiosaavn.com" in it.third }
+        val ccSearch = batch.first { "ccmixter.org" in it.third }
+
+        host.receive("fetch", biliSpi.second, """{"data":{"b_3":"TESTBUVID"}}""")
+        val biliSearch = commands.last { it.first == "fetch" && "web-interface/search/type" in it.third }
+        host.receive(
+            "fetch",
+            biliSearch.second,
+            """{"data":{"result":[{"bvid":"${songA.id}","title":"${songA.title}","author":"UP主","duration":"04:29","pic":"${songA.artwork}"}]}}""",
+        )
+        host.receive(
+            "fetch",
+            cloudSearch.second,
+            """{"result":{"songs":[{"id":202,"name":"Faded","fee":0,"artists":[{"name":"Alan Walker"}],"album":{"picUrl":"${songB.artwork}"}}]}}""",
+        )
+        host.receive("fetch", kuwoSearch.second, """{"abslist":[]}""")
+        host.receive("fetch", audiusSearch.second, """{"data":[]}""")
+        host.receive("fetch", saavnSearch.second, """{"results":[]}""")
+        host.receive("fetch", ccSearch.second, """[]""")
+
+        val loadedA = host.online.searchSongs.firstOrNull { it.source == MusicSource.Bilibili }
+            ?: error("Missing Bilibili song in ${host.online.searchSongs}")
+        host.playSong(loadedA)
+
+        // Cover uses mode=base64 with Bilibili webp resize and Referer
+        val coverA = commands.firstOrNull { it.first == "fetch" && "base64" in it.third && "hdslb.com" in it.third }
+            ?: error("Missing coverA fetch in ${commands.filter { it.first == "fetch" }.map { it.third }}")
+        assertTrue("@600w_600h_1c.webp" in coverA.third)
+        assertTrue("www.bilibili.com" in coverA.third)
+
+        // Lyrics search returns 2 candidates -> both candidate lyric fetches are issued in PARALLEL!
+        val lyricSearch = commands.firstOrNull {
+            it.first == "fetch" && "music.163.com/api/search/get" in it.third && "%E6%99%B4%E5%A4%A9" in it.third
+        } ?: error("Missing lyricSearch in ${commands.filter { it.first == "fetch" }.map { it.third }}")
+        host.receive(
+            "fetch",
+            lyricSearch.second,
+            """{"result":{"songs":[
+                {"id":1001,"name":"晴天","artists":[{"name":"周杰伦"}]},
+                {"id":1002,"name":"晴天","artists":[{"name":"周杰伦"}]}
+            ]}}""",
+        )
+        val candFetches = commands.filter { it.first == "fetch" && "api/song/lyric" in it.third }
+        assertEquals(2, candFetches.size)
+
+        // Candidate #2 wins with synced lyrics -> candidate #1 is cancelled immediately!
+        val winner = candFetches.first { "id=1002" in it.third }
+        val loser = candFetches.first { "id=1001" in it.third }
+        host.receive(
+            "fetch",
+            winner.second,
+            """{"lrc":{"lyric":"[00:01.00] L1\n[00:05.00] L2\n[00:10.00] L3"}}""",
+        )
+        assertTrue(host.lyrics.isSynced)
+        assertTrue(commands.any { it.first == "cancelFetch" && it.second == loser.second })
+
+        // Playing songB (first in merged order) prefetches loadedA (second) stream + lyrics + cover!
+        val loadedB = host.online.searchSongs.first { it.source == MusicSource.Cloud }
+        host.playSong(loadedB)
+        val cloudResolve = commands.firstOrNull { it.first == "fetch" && "outer/url" in it.third && "id=202" in it.third }
+            ?: error("Missing cloudResolve")
+        host.receive("fetch", cloudResolve.second, "https://m701.music.126.net/202.mp3")
+
+        val prefetchedCover = commands.any { it.first == "fetch" && "base64" in it.third && "hdslb.com" in it.third }
+        val prefetchedBiliStream = commands.any { it.first == "fetch" && "x/player/pagelist" in it.third }
+        assertTrue(prefetchedCover, "Expected Bilibili cover prefetch")
+        assertTrue(prefetchedBiliStream, "Expected Bilibili stream prefetch")
+        // Verify songB lyric fetch was issued as well
+        assertTrue(commands.any { it.first == "fetch" && "api/song/lyric" in it.third && "id=202" in it.third })
+    }
 }

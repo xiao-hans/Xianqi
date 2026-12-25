@@ -2,6 +2,10 @@ package com.xianqi.music.lyrics
 
 import com.xianqi.music.search.MusicSource
 import com.xianqi.music.search.OnlineSong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 data class LyricQuery(
     val title: String,
@@ -15,6 +19,11 @@ data class LyricCandidate(
     val title: String,
     val artist: String,
     val alias: String = "",
+)
+
+data class RaceLyricResult(
+    val text: String,
+    val hadFailure: Boolean = false,
 )
 
 /**
@@ -204,5 +213,68 @@ object LyricMatcher {
     fun isUsableSyncedLyrics(raw: String): Boolean {
         val parsed = LrcParser.parse(raw)
         return parsed.isSynced && parsed.lines.size >= 3
+    }
+
+    /**
+     * Bounded concurrent lyric candidate race shared by Android, iOS, and HarmonyOS.
+     * [fetchLyric] should return `null` on transient/network failure, `""` on authoritative
+     * empty response, or raw lyric text on hit. The first candidate yielding usable synced
+     * lyrics cancels the remaining in-flight calls immediately; otherwise the highest-ranked
+     * non-empty plain lyric is returned.
+     */
+    suspend fun raceLyricCandidates(
+        candidates: List<LyricCandidate>,
+        maxParallel: Int = 4,
+        fetchLyric: suspend (LyricCandidate) -> String?,
+    ): RaceLyricResult {
+        if (candidates.isEmpty()) return RaceLyricResult("", hadFailure = false)
+        val batchSize = maxParallel.coerceAtLeast(1)
+        var plainFallback = ""
+        var hadFailure = false
+        for (wave in candidates.chunked(batchSize)) {
+            val winner = CompletableDeferred<String>()
+            val outcomes = Array(wave.size) { CompletableDeferred<String?>() }
+            val synced = coroutineScope {
+                val jobs = wave.mapIndexed { i, candidate ->
+                    launch {
+                        val raw = try {
+                            fetchLyric(candidate)
+                        } catch (e: CancellationException) {
+                            outcomes[i].cancel(e)
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                        outcomes[i].complete(raw)
+                        if (raw != null && isUsableSyncedLyrics(raw)) {
+                            winner.complete(raw)
+                        }
+                    }
+                }
+                val watcher = launch {
+                    jobs.forEach { it.join() }
+                    winner.complete("")
+                }
+                val found = winner.await()
+                if (found.isNotEmpty()) {
+                    watcher.cancel()
+                    jobs.forEach { it.cancel() }
+                    found
+                } else {
+                    watcher.join()
+                    ""
+                }
+            }
+            if (synced.isNotEmpty()) return RaceLyricResult(synced, hadFailure = false)
+            for (slot in outcomes) {
+                val raw = if (slot.isCompleted && !slot.isCancelled) slot.await() else null
+                if (raw == null) {
+                    hadFailure = true
+                } else if (plainFallback.isEmpty() && raw.isNotBlank()) {
+                    plainFallback = raw
+                }
+            }
+        }
+        return RaceLyricResult(plainFallback, hadFailure = hadFailure && plainFallback.isEmpty())
     }
 }

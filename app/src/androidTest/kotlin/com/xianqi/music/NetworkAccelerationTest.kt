@@ -163,4 +163,47 @@ class NetworkAccelerationTest {
             MediaAudioCache.remove(cacheKey)
         }
     }
+
+    @Test
+    fun coverAndLyricsDiskCacheRoundTripAndEvict() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dir = java.io.File(context.cacheDir, "test_cover_lyrics_cache_${System.nanoTime()}")
+        var now = 1_000_000L
+        try {
+            val cache = CoverLyricsDiskCache(
+                baseDir = dir,
+                maxCoverBytes = 10,
+                maxLyricsBytes = 100,
+                coverTtlMs = 5_000L,
+                lyricsHitTtlMs = 5_000L,
+                lyricsMissTtlMs = 1_000L,
+                nowMs = { now },
+            )
+            cache.putCoverBytes("https://example.com/a.jpg", byteArrayOf(1, 2, 3, 4, 5, 6))
+            assertEquals(6, cache.getCoverBytes("https://example.com/a.jpg")?.size)
+            now += 100L
+            cache.putCoverBytes("https://example.com/b.jpg", byteArrayOf(7, 8, 9, 10, 11, 12))
+            assertNull(cache.getCoverBytes("https://example.com/a.jpg"))
+            assertEquals(6, cache.getCoverBytes("https://example.com/b.jpg")?.size)
+
+            cache.putLyricsHit("Cloud:1", "[00:01.00] Hello")
+            assertEquals(
+                CoverLyricsDiskCache.LyricsCacheEntry.Hit("[00:01.00] Hello"),
+                cache.getLyrics("Cloud:1"),
+            )
+            cache.putLyricsMiss("Cloud:2")
+            assertEquals(
+                CoverLyricsDiskCache.LyricsCacheEntry.AuthoritativeEmpty,
+                cache.getLyrics("Cloud:2"),
+            )
+            now += 2_000L
+            assertNull(cache.getLyrics("Cloud:2"))
+            assertNotNull(cache.getLyrics("Cloud:1"))
+            // Reading Cloud:1 refreshed its mtime (touch), so advance strictly past lyricsHitTtlMs (5000ms).
+            now += 5_001L
+            assertNull(cache.getLyrics("Cloud:1"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

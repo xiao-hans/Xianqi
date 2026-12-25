@@ -8,6 +8,10 @@ struct Index {
   private controller: ArkUIViewController = nativeHost.createController(
     (command: string, ticket: string, value: string) => catalogHost.send(command, ticket, value));
 
+  aboutToAppear(): void {
+    catalogHost.setCacheDir(getContext(this).cacheDir);
+  }
+
   build() {
     Stack() {
       Compose({

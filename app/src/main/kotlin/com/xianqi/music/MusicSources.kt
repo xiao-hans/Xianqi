@@ -6,6 +6,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.net.toUri
 import com.xianqi.music.lyrics.LyricCandidate
 import com.xianqi.music.lyrics.LyricMatcher
+import com.xianqi.music.net.ConcurrencyGate
+import com.xianqi.music.net.CoverUrlRules
 import com.xianqi.music.search.JioSaavnCipher
 import com.xianqi.music.search.hasLatinLetters
 import com.xianqi.music.ui.BILIBILI_REFERER
@@ -21,6 +23,15 @@ import com.xianqi.music.ui.ccMixterStreamUrl
 import com.xianqi.music.ui.cleanAlias
 import com.xianqi.music.ui.decodeHtmlEntities
 import com.xianqi.music.ui.isSafePublicHttpsUrl
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URL
@@ -32,7 +43,19 @@ internal data class ResolvedStream(
     val headers: Map<String, String> = emptyMap(),
 )
 
-internal class MusicSources(private val endpoint: (MusicSource) -> String) {
+internal data class LyricsFetchOutcome(
+    val text: String,
+    val authoritative: Boolean,
+)
+
+internal interface NetworkIoRunner {
+    suspend fun <T> run(background: Boolean, group: String, block: () -> T): T?
+}
+
+internal class MusicSources(
+    private val diskCache: CoverLyricsDiskCache? = null,
+    private val endpoint: (MusicSource) -> String,
+) {
     private val bilibiliLock = Any()
     @Volatile private var bilibiliBuvid3: String? = null
 
@@ -165,47 +188,165 @@ internal class MusicSources(private val endpoint: (MusicSource) -> String) {
         }.distinctBy { it.id }
     }
 
-    fun lyrics(song: OnlineSong): String {
+    fun lyrics(song: OnlineSong): String = runBlocking {
+        lyricsFast(
+            song = song,
+            background = false,
+            group = "lyrics:${song.key}",
+            runner = object : NetworkIoRunner {
+                override suspend fun <T> run(background: Boolean, group: String, block: () -> T): T? =
+                    withContext(Dispatchers.IO) { HttpTransport.withCancelHook(block) }
+            },
+        ).text
+    }
+
+    suspend fun lyricsFast(
+        song: OnlineSong,
+        background: Boolean,
+        group: String,
+        runner: NetworkIoRunner,
+    ): LyricsFetchOutcome {
         return when (song.source) {
-            MusicSource.Cloud -> request(
-                song.source, "api/song/lyric", "id" to song.id, "lv" to "1", "kv" to "1", "tv" to "-1",
-            ).optJSONObject("lrc")?.optString("lyric").orEmpty()
-            MusicSource.Kuwo -> {
-                val kuwoLrc = if (song.id.matches(DIGITS_REGEX)) {
-                    val url = "https://m.kuwo.cn/newh5/singles/songinfoandlrc".toUri().buildUpon()
-                        .appendQueryParameter("musicId", song.id)
-                        .appendQueryParameter("httpsStatus", "1")
-                        .build()
-                        .toString()
-                    var result = ""
-                    for (attempt in 0 until 2) {
-                        val json = runCatching { fetchJson(url) }.getOrNull()
-                        if (json != null && json.optInt("status") == 200) {
-                            val lines = json.optJSONObject("data")?.optJSONArray("lrclist")
-                            if (lines != null) result = formatKuwoLyrics(lines)
-                            break
-                        }
-                        if (attempt == 0) Thread.sleep(350L)
+            MusicSource.Cloud -> {
+                val raw = try {
+                    runner.run(background, group) {
+                        request(
+                            song.source, "api/song/lyric",
+                            "id" to song.id, "lv" to "1", "kv" to "1", "tv" to "-1",
+                        ).optJSONObject("lrc")?.optString("lyric").orEmpty()
                     }
-                    result
-                } else ""
-                kuwoLrc.ifBlank { matchPublicLyrics(song) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (raw == null) LyricsFetchOutcome("", authoritative = false)
+                else LyricsFetchOutcome(raw, authoritative = true)
             }
+            MusicSource.Kuwo -> raceKuwoLyrics(song, background, group, runner)
             MusicSource.Bilibili, MusicSource.JioSaavn, MusicSource.Audius, MusicSource.CcMixter ->
-                matchPublicLyrics(song)
-            else -> ""
+                matchPublicLyricsFast(song, background, group, runner)
+            else -> LyricsFetchOutcome("", authoritative = true)
         }
     }
 
-    private fun matchPublicLyrics(song: OnlineSong): String {
-        val query = LyricMatcher.extractLookupQuery(song) ?: return ""
-        fun lookup(q: com.xianqi.music.lyrics.LyricQuery): List<LyricCandidate> {
-            val songs = runCatching {
-                request(
-                    MusicSource.Cloud, "api/search/get",
-                    "s" to q.searchQuery, "type" to "1", "limit" to "8", "offset" to "0",
-                ).optJSONObject("result")?.optJSONArray("songs") ?: JSONArray()
-            }.getOrDefault(JSONArray())
+    private suspend fun raceKuwoLyrics(
+        song: OnlineSong,
+        background: Boolean,
+        group: String,
+        runner: NetworkIoRunner,
+    ): LyricsFetchOutcome {
+        if (!song.id.matches(DIGITS_REGEX)) {
+            return matchPublicLyricsFast(song, background, group, runner)
+        }
+        val raceGroup = "$group:race"
+        val kuwoUrl = "https://m.kuwo.cn/newh5/singles/songinfoandlrc".toUri().buildUpon()
+            .appendQueryParameter("musicId", song.id)
+            .appendQueryParameter("httpsStatus", "1")
+            .build()
+            .toString()
+        val kuwoResult = CompletableDeferred<LyricsFetchOutcome>()
+        val publicResult = CompletableDeferred<LyricsFetchOutcome>()
+        val winner = CompletableDeferred<LyricsFetchOutcome?>()
+        return try {
+            val outcome = withTimeoutOrNull(8_000L) {
+                coroutineScope {
+                    val kuwoJob = launch {
+                        var text = ""
+                        var hadError = false
+                        for (attempt in 0 until 2) {
+                            val json = try {
+                                runner.run(background, raceGroup) { fetchJson(kuwoUrl) }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                hadError = true
+                                null
+                            }
+                            if (json != null) {
+                                if (json.optInt("status") == 200) {
+                                    val lines = json.optJSONObject("data")?.optJSONArray("lrclist")
+                                    if (lines != null) text = formatKuwoLyrics(lines)
+                                    hadError = false
+                                    break
+                                }
+                                // Authoritative non-200 status (e.g., 301 upstream lookup error): do not sleep-retry.
+                                break
+                            }
+                            if (attempt == 0) delay(250L)
+                        }
+                        val out = LyricsFetchOutcome(text, authoritative = !hadError)
+                        kuwoResult.complete(out)
+                        if (LyricMatcher.isUsableSyncedLyrics(text)) winner.complete(out)
+                    }
+                    val publicJob = launch {
+                        val out = try {
+                            matchPublicLyricsFast(song, background, raceGroup, runner)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            LyricsFetchOutcome("", authoritative = false)
+                        }
+                        publicResult.complete(out)
+                        if (LyricMatcher.isUsableSyncedLyrics(out.text)) winner.complete(out)
+                    }
+                    val watcher = launch {
+                        kuwoJob.join()
+                        publicJob.join()
+                        winner.complete(null)
+                    }
+                    val picked = winner.await()
+                    watcher.cancel()
+                    if (picked != null) {
+                        kuwoJob.cancel()
+                        publicJob.cancel()
+                        ConcurrencyGate.outbound.cancelQueued(raceGroup)
+                        picked
+                    } else {
+                        val k = if (kuwoResult.isCompleted && !kuwoResult.isCancelled) kuwoResult.await() else LyricsFetchOutcome("", false)
+                        val p = if (publicResult.isCompleted && !publicResult.isCancelled) publicResult.await() else LyricsFetchOutcome("", false)
+                        when {
+                            k.text.isNotBlank() -> k
+                            p.text.isNotBlank() -> p
+                            else -> LyricsFetchOutcome("", authoritative = k.authoritative && p.authoritative)
+                        }
+                    }
+                }
+            }
+            outcome ?: run {
+                ConcurrencyGate.outbound.cancelQueued(raceGroup)
+                val k = if (kuwoResult.isCompleted && !kuwoResult.isCancelled) kuwoResult.await() else null
+                val p = if (publicResult.isCompleted && !publicResult.isCancelled) publicResult.await() else null
+                k?.takeIf { it.text.isNotBlank() }
+                    ?: p?.takeIf { it.text.isNotBlank() }
+                    ?: LyricsFetchOutcome("", authoritative = false)
+            }
+        } catch (e: CancellationException) {
+            ConcurrencyGate.outbound.cancelQueued(raceGroup)
+            throw e
+        }
+    }
+
+    private suspend fun matchPublicLyricsFast(
+        song: OnlineSong,
+        background: Boolean,
+        group: String,
+        runner: NetworkIoRunner,
+    ): LyricsFetchOutcome {
+        val query = LyricMatcher.extractLookupQuery(song) ?: return LyricsFetchOutcome("", authoritative = true)
+        suspend fun lookup(q: com.xianqi.music.lyrics.LyricQuery): Pair<List<LyricCandidate>, Boolean> {
+            val songs = try {
+                runner.run(background, group) {
+                    request(
+                        MusicSource.Cloud, "api/search/get",
+                        "s" to q.searchQuery, "type" to "1", "limit" to "8", "offset" to "0",
+                    ).optJSONObject("result")?.optJSONArray("songs") ?: JSONArray()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } ?: return emptyList<LyricCandidate>() to false
             val candidates = (0 until songs.length()).mapNotNull { i ->
                 val row = songs.optJSONObject(i) ?: return@mapNotNull null
                 val id = row.optString("id").trim()
@@ -217,24 +358,52 @@ internal class MusicSources(private val endpoint: (MusicSource) -> String) {
                 val alias = extractCloudAlias(row, title)
                 LyricCandidate(id, title, artist, alias)
             }.distinctBy { it.id }
-            return LyricMatcher.rankCandidates(q, candidates)
+            return LyricMatcher.rankCandidates(q, candidates) to true
         }
-        var ranked = lookup(query)
+        var (ranked, lookupOk) = lookup(query)
         if (ranked.isEmpty() && !query.requireArtistMatch && query.artistHint.isNotBlank()) {
-            ranked = lookup(query.copy(artistHint = "", searchQuery = query.title))
+            val (fallbackRanked, fallbackOk) = lookup(query.copy(artistHint = "", searchQuery = query.title))
+            ranked = fallbackRanked
+            lookupOk = lookupOk && fallbackOk
         }
-        var plainFallback = ""
-        for (candidate in ranked) {
-            val raw = runCatching {
-                request(
-                    MusicSource.Cloud, "api/song/lyric",
-                    "id" to candidate.id, "lv" to "1", "kv" to "1", "tv" to "-1",
-                ).optJSONObject("lrc")?.optString("lyric").orEmpty()
-            }.getOrDefault("")
-            if (LyricMatcher.isUsableSyncedLyrics(raw)) return raw
-            if (plainFallback.isEmpty() && raw.isNotBlank()) plainFallback = raw
+        if (ranked.isEmpty()) {
+            return LyricsFetchOutcome("", authoritative = lookupOk)
         }
-        return plainFallback
+        val raceGroup = "$group:cand"
+        val race = try {
+            withTimeoutOrNull(6_000L) {
+                LyricMatcher.raceLyricCandidates(ranked, maxParallel = 4) { candidate ->
+                    try {
+                        runner.run(background, raceGroup) {
+                            request(
+                                MusicSource.Cloud, "api/song/lyric",
+                                "id" to candidate.id, "lv" to "1", "kv" to "1", "tv" to "-1",
+                            ).optJSONObject("lrc")?.optString("lyric").orEmpty()
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            ConcurrencyGate.outbound.cancelQueued(raceGroup)
+            throw e
+        }
+        ConcurrencyGate.outbound.cancelQueued(raceGroup)
+        return if (race == null) {
+            LyricsFetchOutcome("", authoritative = false)
+        } else {
+            LyricsFetchOutcome(race.text, authoritative = !race.hadFailure && lookupOk)
+        }
+    }
+
+    fun cachedCoverBitmap(song: OnlineSong, thumbnail: Boolean = false): androidx.compose.ui.graphics.ImageBitmap? {
+        val cache = diskCache ?: return null
+        val req = CoverUrlRules.resolveCoverRequest(song.source, song.artwork, thumbnail) ?: return null
+        val bytes = cache.getCoverBytes(req.url) ?: return null
+        return decodeBitmap(bytes, thumbnail)
     }
 
     fun cover(song: OnlineSong, thumbnail: Boolean = false): androidx.compose.ui.graphics.ImageBitmap? {
@@ -265,30 +434,15 @@ internal class MusicSources(private val endpoint: (MusicSource) -> String) {
             }
             return null
         }
-        if (song.source == MusicSource.Bilibili) {
-            val base = normalizeBilibiliCoverUrl(song.artwork)
-            if (base.isBlank()) return null
-            val link = if (base.toUri().host.orEmpty().endsWith(".hdslb.com") && '@' !in base) {
-                base + if (thumbnail) "@180w_180h_1c.webp" else "@600w_600h_1c.webp"
-            } else base
-            return downloadBitmap(link, thumbnail, mapOf("Referer" to BILIBILI_REFERER))
+        val artwork = if (song.source == MusicSource.Cloud && song.artwork.isBlank()) {
+            request(song.source, "api/song/detail/", "ids" to "[${song.id}]")
+                .getJSONArray("songs").getJSONObject(0).getJSONObject("album").getString("picUrl")
+        } else {
+            song.artwork
         }
-        if (song.source == MusicSource.JioSaavn) {
-            val raw = song.artwork.replaceFirst("http://", "https://")
-            if (raw.isBlank() || !isSafePublicHttpsUrl(raw)) return null
-            val link = if (!thumbnail) raw.replace("150x150", "500x500") else raw
-            return downloadBitmap(link, thumbnail)
-        }
-        val link = when (song.source) {
-            MusicSource.Cloud -> song.artwork.ifBlank {
-                request(song.source, "api/song/detail/", "ids" to "[${song.id}]")
-                    .getJSONArray("songs").getJSONObject(0).getJSONObject("album").getString("picUrl")
-            }.replaceFirst("http://", "https://") + if (thumbnail) "?param=144y144" else "?param=600y600"
-            MusicSource.Audius -> if (thumbnail) song.artwork.replace("/480x480", "/150x150") else song.artwork
-            else -> return null
-        }
-        if (link.isBlank()) return null
-        return downloadBitmap(link, thumbnail)
+        val req = CoverUrlRules.resolveCoverRequest(song.source, artwork, thumbnail) ?: return null
+        val headers = if (req.referer.isNotEmpty()) mapOf("Referer" to req.referer) else emptyMap()
+        return downloadBitmap(req.url, thumbnail, headers)
     }
 
     private fun downloadBitmap(
@@ -296,6 +450,9 @@ internal class MusicSources(private val endpoint: (MusicSource) -> String) {
         thumbnail: Boolean,
         extraHeaders: Map<String, String> = emptyMap(),
     ): androidx.compose.ui.graphics.ImageBitmap? {
+        diskCache?.getCoverBytes(link)?.let { cached ->
+            decodeBitmap(cached, thumbnail)?.let { return it }
+        }
         val headers = buildMap {
             put("User-Agent", ONLINE_USER_AGENT)
             putAll(extraHeaders)
@@ -309,9 +466,20 @@ internal class MusicSources(private val endpoint: (MusicSource) -> String) {
         ) { connection ->
             HttpTransport.readBytes64K(connection, maxBytes = 4_000_000)
         }
+        val bitmap = decodeBitmap(bytes, thumbnail) ?: return null
+        diskCache?.putCoverBytes(link, bytes)
+        return bitmap
+    }
+
+    private fun decodeBitmap(
+        bytes: ByteArray,
+        thumbnail: Boolean,
+    ): androidx.compose.ui.graphics.ImageBitmap? {
+        if (bytes.isEmpty()) return null
         val options = BitmapFactory.Options().apply { inSampleSize = 1 }
         options.inJustDecodeBounds = true
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        if (options.outWidth <= 0 || options.outHeight <= 0) return null
         val maxSize = if (thumbnail) 180 else 1024
         while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > maxSize) {
             options.inSampleSize *= 2
@@ -819,23 +987,8 @@ internal class MusicSources(private val endpoint: (MusicSource) -> String) {
             return URL("https", parsed.host, parsed.file)
         }
 
-        internal fun normalizeKuwoCoverUrl(raw: String, thumbnail: Boolean): String {
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty()) return ""
-            var fixed = trimmed.replaceFirst(KWCDN_REGEX, "https://img1.kuwo.cn/")
-            fixed = fixed.replaceFirst("http://", "https://")
-            if (!thumbnail) {
-                fixed = fixed
-                    .replace("/star/albumcover/120/", "/star/albumcover/500/")
-                    .replace("/star/starheads/120/", "/star/starheads/180/")
-            }
-            val uri = fixed.toUri()
-            return if (uri.scheme == "https" && uri.host?.endsWith(".kuwo.cn") == true && uri.userInfo == null) {
-                fixed
-            } else {
-                ""
-            }
-        }
+        internal fun normalizeKuwoCoverUrl(raw: String, thumbnail: Boolean): String =
+            CoverUrlRules.normalizeKuwoCoverUrl(raw, thumbnail)
 
         internal fun formatKuwoLyrics(lines: JSONArray): String = buildString {
             var appended = false

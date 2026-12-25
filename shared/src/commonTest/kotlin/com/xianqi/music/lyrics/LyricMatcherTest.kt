@@ -2,6 +2,9 @@ package com.xianqi.music.lyrics
 
 import com.xianqi.music.search.MusicSource
 import com.xianqi.music.search.OnlineSong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -80,5 +83,48 @@ class LyricMatcherTest {
                 "[00:01.00] 第一句\n[00:05.00] 第二句\n[00:10.00] 第三句",
             ),
         )
+    }
+
+    @Test fun raceLyricCandidatesCancelsSlowLoserWhenSyncedWins() = runBlocking {
+        val slowCancelled = CompletableDeferred<Boolean>()
+        val synced = "[00:01.00] L1\n[00:05.00] L2\n[00:10.00] L3"
+        val candidates = listOf(
+            LyricCandidate("slow", "Song", "Artist"),
+            LyricCandidate("fast", "Song", "Artist"),
+        )
+        val result = LyricMatcher.raceLyricCandidates(candidates, maxParallel = 2) { cand ->
+            if (cand.id == "slow") {
+                try {
+                    CompletableDeferred<Unit>().await()
+                    ""
+                } catch (e: CancellationException) {
+                    slowCancelled.complete(true)
+                    throw e
+                }
+            } else {
+                synced
+            }
+        }
+        assertEquals(synced, result.text)
+        assertFalse(result.hadFailure)
+        assertTrue(slowCancelled.await())
+    }
+
+    @Test fun raceLyricCandidatesKeepsRankOrderForPlainFallbackAndTracksFailure() = runBlocking {
+        val candidates = listOf(
+            LyricCandidate("first", "Song", "Artist"),
+            LyricCandidate("second", "Song", "Artist"),
+        )
+        val plain = LyricMatcher.raceLyricCandidates(candidates, maxParallel = 2) { cand ->
+            if (cand.id == "first") "rank-1 plain" else "rank-2 plain"
+        }
+        assertEquals("rank-1 plain", plain.text)
+        assertFalse(plain.hadFailure)
+
+        val failed = LyricMatcher.raceLyricCandidates(candidates, maxParallel = 2) { cand ->
+            if (cand.id == "first") null else ""
+        }
+        assertEquals("", failed.text)
+        assertTrue(failed.hadFailure)
     }
 }

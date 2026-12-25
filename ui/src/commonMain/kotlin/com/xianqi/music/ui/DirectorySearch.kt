@@ -1,6 +1,7 @@
 package com.xianqi.music.ui
 
 import com.xianqi.music.lyrics.LyricCandidate
+import com.xianqi.music.net.CoverUrlRules
 import com.xianqi.music.search.JioSaavnCipher
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -157,19 +158,7 @@ fun parseNeteaseLyrics(body: String): String {
     return (root["lrc"] as? JsonObject)?.field("lyric").orEmpty()
 }
 
-fun isSafePublicHttpsUrl(url: String): Boolean {
-    val host = extractHost(url) ?: return false
-    if (host.isEmpty()) return false
-    if (host == "localhost" || host.endsWith(".localhost")) return false
-    if (host == "0.0.0.0" || host == "[::1]" || host == "[::]") return false
-    if (host.startsWith("127.") || host.startsWith("10.") ||
-        host.startsWith("192.168.") || host.startsWith("169.254.") ||
-        PRIVATE_172_REGEX.matches(host)
-    ) {
-        return false
-    }
-    return true
-}
+fun isSafePublicHttpsUrl(url: String): Boolean = CoverUrlRules.isSafePublicHttpsUrl(url)
 
 internal fun directoryRequest(source: MusicSource, query: String): String {
     val encoded = percentEncode(query)
@@ -190,28 +179,11 @@ internal fun directoryRequest(source: MusicSource, query: String): String {
 
 private fun JsonObject.field(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
 
-private fun normalizeKuwoArtwork(albumPic: String, artistPic: String): String {
-    val raw = when {
-        albumPic.isNotEmpty() -> "https://img1.kuwo.cn/star/albumcover/$albumPic"
-        artistPic.isNotEmpty() -> "https://img1.kuwo.cn/star/starheads/$artistPic"
-        else -> return ""
-    }
-    val fixed = raw.replaceFirst(KWCDN_REGEX, "https://img1.kuwo.cn/").replaceFirst("http://", "https://")
-    val host = extractHost(fixed) ?: return ""
-    return if (host.endsWith(".kuwo.cn")) fixed else ""
-}
+private fun normalizeKuwoArtwork(albumPic: String, artistPic: String): String =
+    CoverUrlRules.normalizeKuwoArtwork(albumPic, artistPic)
 
-private fun normalizeBilibiliArtwork(raw: String): String {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return ""
-    val fixed = when {
-        trimmed.startsWith("//") -> "https:$trimmed"
-        trimmed.startsWith("http://") -> "https://" + trimmed.removePrefix("http://")
-        trimmed.startsWith("https://") -> trimmed
-        else -> return ""
-    }
-    return if (isSafePublicHttpsUrl(fixed)) fixed else ""
-}
+private fun normalizeBilibiliArtwork(raw: String): String =
+    CoverUrlRules.normalizeBilibiliArtwork(raw)
 
 fun ccMixterContentPath(rawUrl: String): String? {
     val trimmed = rawUrl.trim()

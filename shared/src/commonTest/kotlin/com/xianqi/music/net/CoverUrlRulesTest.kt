@@ -1,0 +1,80 @@
+package com.xianqi.music.net
+
+import com.xianqi.music.search.MusicSource
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class CoverUrlRulesTest {
+    @Test fun cloudCoverReplacesExistingParamAndUpgradesScheme() {
+        val thumb = CoverUrlRules.resolveCoverRequest(
+            MusicSource.Cloud,
+            "http://p1.music.126.net/abc/123.jpg?param=800y800",
+            thumbnail = true,
+        )
+        assertNotNull(thumb)
+        assertEquals("https://p1.music.126.net/abc/123.jpg?param=144y144", thumb.url)
+        assertEquals("", thumb.referer)
+
+        val full = CoverUrlRules.resolveCoverRequest(
+            MusicSource.Cloud,
+            "https://p1.music.126.net/abc/123.jpg",
+            thumbnail = false,
+        )
+        assertEquals("https://p1.music.126.net/abc/123.jpg?param=600y600", full?.url)
+    }
+
+    @Test fun bilibiliCoverAddsWebpSuffixAndReferer() {
+        val req = CoverUrlRules.resolveCoverRequest(
+            MusicSource.Bilibili,
+            "//i0.hdslb.com/bfs/archive/demo.jpg",
+            thumbnail = true,
+        )
+        assertNotNull(req)
+        assertEquals("https://i0.hdslb.com/bfs/archive/demo.jpg@180w_180h_1c.webp", req.url)
+        assertEquals(CoverUrlRules.BILIBILI_REFERER, req.referer)
+    }
+
+    @Test fun kuwoJioSaavnAndAudiusResizeCorrectly() {
+        assertEquals(
+            "https://img1.kuwo.cn/star/albumcover/500/1/2.jpg",
+            CoverUrlRules.resolveCoverRequest(
+                MusicSource.Kuwo,
+                "http://img1.kwcdn.kuwo.cn/star/albumcover/120/1/2.jpg",
+                thumbnail = false,
+            )?.url,
+        )
+        assertEquals(
+            "https://c.saavncdn.com/123/art-500x500.jpg",
+            CoverUrlRules.resolveCoverRequest(
+                MusicSource.JioSaavn,
+                "http://c.saavncdn.com/123/art-150x150.jpg",
+                thumbnail = false,
+            )?.url,
+        )
+        assertEquals(
+            "https://creatornode.audius.co/content/150x150.jpg",
+            CoverUrlRules.resolveCoverRequest(
+                MusicSource.Audius,
+                "https://creatornode.audius.co/content/480x480.jpg",
+                thumbnail = true,
+            )?.url,
+        )
+    }
+
+    @Test fun privateOrInvalidUrlsAreRejectedAndAllowedHostsScoped() {
+        assertNull(CoverUrlRules.resolveCoverRequest(MusicSource.Cloud, "http://127.0.0.1/a.jpg", true))
+        assertNull(CoverUrlRules.resolveCoverRequest(MusicSource.Bilibili, "https://192.168.1.5/a.jpg", false))
+        assertNull(CoverUrlRules.resolveCoverRequest(MusicSource.CcMixter, "https://ccmixter.org/a.jpg", true))
+
+        assertTrue(CoverUrlRules.isAllowedNativeCoverHost("p1.music.126.net"))
+        assertTrue(CoverUrlRules.isAllowedNativeCoverHost("img1.kuwo.cn"))
+        assertTrue(CoverUrlRules.isAllowedNativeCoverHost("i2.hdslb.com"))
+        assertTrue(CoverUrlRules.isAllowedNativeCoverHost("c.saavncdn.com"))
+        assertTrue(CoverUrlRules.isAllowedNativeCoverHost("creatornode.audius.co"))
+        assertFalse(CoverUrlRules.isAllowedNativeCoverHost("evil.example.com"))
+    }
+}

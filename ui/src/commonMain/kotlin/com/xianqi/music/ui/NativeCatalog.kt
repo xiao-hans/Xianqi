@@ -1,12 +1,14 @@
 package com.xianqi.music.ui
 
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.ImageBitmap
 import com.xianqi.music.library.Library
 import com.xianqi.music.library.Track
 import com.xianqi.music.lyrics.LrcParser
 import com.xianqi.music.lyrics.LyricMatcher
 import com.xianqi.music.lyrics.ParsedLyrics
 import com.xianqi.music.net.ConcurrencyGate
+import com.xianqi.music.net.CoverUrlRules
 import com.xianqi.music.net.SourceHealthRegistry
 import com.xianqi.music.net.SourceHealthRules
 import com.xianqi.music.net.TtlMemoryCache
@@ -15,6 +17,8 @@ import com.xianqi.music.search.SearchSession
 import com.xianqi.music.search.hasLatinLetters
 import com.xianqi.music.search.mergeSearchResults
 import kotlinx.coroutines.*
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 internal val LocalNativeCatalog = staticCompositionLocalOf<NativeCatalog?> { null }
 
@@ -35,6 +39,7 @@ internal class NativeCatalog(
     private var searchJob: Job? = null
     private var resolveJob: Job? = null
     private var lyricsJob: Job? = null
+    private var coverJob: Job? = null
     private var prefetchJob: Job? = null
     private var prefetchActive = false
     private val searchSession = SearchSession()
@@ -54,7 +59,21 @@ internal class NativeCatalog(
         ttlMs = 1_800_000L,
         loaderDispatcher = mainDispatcher,
     )
+    private val coverCache = TtlMemoryCache<String, ImageBitmap>(
+        maxEntries = 96,
+        ttlMs = 1_800_000L,
+        loaderDispatcher = mainDispatcher,
+    )
+    private val fullCoverCache = TtlMemoryCache<String, ImageBitmap>(
+        maxEntries = 16,
+        ttlMs = 1_800_000L,
+        loaderDispatcher = mainDispatcher,
+    )
+    private val thumbSnapshot = mutableMapOf<String, ImageBitmap>()
+    private val fullCoverSnapshot = mutableMapOf<String, ImageBitmap>()
     private var activeSearchGroup: String? = null
+    private var activeLyricsGroup: String? = null
+    private var activeCoverGroup: String? = null
     private var playbackTicket = ""
     private var bilibiliBuvid3: String? = null
     private var bilibiliBuvid3Flight: CompletableDeferred<String>? = null
@@ -66,6 +85,8 @@ internal class NativeCatalog(
     var selected by mutableStateOf<Track?>(null)
         private set
     var selectedSong by mutableStateOf<OnlineSong?>(null)
+        private set
+    var currentCover by mutableStateOf<ImageBitmap?>(null)
         private set
     val activeTitle: String?
         get() = selected?.title ?: selectedSong?.let {
@@ -106,9 +127,109 @@ internal class NativeCatalog(
     private fun clearLyricsState() {
         lyricsJob?.cancel()
         lyricsJob = null
+        activeLyricsGroup?.let { prev ->
+            activeLyricsGroup = null
+            scope.launch { gate.cancelQueued(prev) }
+        }
         lyrics = ParsedLyrics(emptyList(), 0L, isSynced = false)
         positionMs = 0L
         lyricsExpanded = false
+    }
+
+    private fun clearCoverState(seed: ImageBitmap? = null) {
+        coverJob?.cancel()
+        coverJob = null
+        activeCoverGroup?.let { prev ->
+            activeCoverGroup = null
+            scope.launch { gate.cancelQueued(prev) }
+        }
+        currentCover = seed
+    }
+
+    fun cachedThumbnail(song: OnlineSong): ImageBitmap? = thumbSnapshot[song.key]
+
+    private fun recordThumbSnapshot(key: String, image: ImageBitmap) {
+        thumbSnapshot.remove(key)
+        thumbSnapshot[key] = image
+        while (thumbSnapshot.size > 96) {
+            val first = thumbSnapshot.keys.firstOrNull() ?: break
+            thumbSnapshot.remove(first)
+        }
+    }
+
+    private fun recordFullCoverSnapshot(key: String, image: ImageBitmap) {
+        fullCoverSnapshot.remove(key)
+        fullCoverSnapshot[key] = image
+        while (fullCoverSnapshot.size > 16) {
+            val first = fullCoverSnapshot.keys.firstOrNull() ?: break
+            fullCoverSnapshot.remove(first)
+        }
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private suspend fun fetchDecodedCover(
+        song: OnlineSong,
+        thumbnail: Boolean,
+        background: Boolean,
+        group: String,
+    ): ImageBitmap? {
+        val req = CoverUrlRules.resolveCoverRequest(song.source, song.artwork, thumbnail) ?: return null
+        val headers = buildMap {
+            put("User-Agent", ONLINE_USER_AGENT)
+            if (req.referer.isNotEmpty()) put("Referer", req.referer)
+        }
+        val b64 = try {
+            fetchHost(HttpFetchSpec(req.url, headers, mode = "base64"), background = background, group = group)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            ""
+        }
+        if (b64.isBlank()) return null
+        val bytes = runCatching { Base64.decode(b64.trim()) }.getOrNull() ?: return null
+        return withContext(workDispatcher) {
+            decodeCoverBytes(bytes, thumbnail = thumbnail)
+        }
+    }
+
+    suspend fun thumbnail(song: OnlineSong): ImageBitmap? {
+        if (song.artwork.isBlank()) return null
+        coverCache.getIfFresh(song.key)?.let {
+            recordThumbSnapshot(song.key, it)
+            return it
+        }
+        return try {
+            coverCache.getOrLoad(song.key) {
+                fetchDecodedCover(song, thumbnail = true, background = true, group = "thumbs")
+                    ?: error("Cover unavailable")
+            }.also { recordThumbSnapshot(song.key, it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun loadFullCoverCached(
+        song: OnlineSong,
+        background: Boolean,
+        group: String,
+    ): ImageBitmap? {
+        if (song.artwork.isBlank()) return null
+        fullCoverCache.getIfFresh(song.key)?.let {
+            recordFullCoverSnapshot(song.key, it)
+            return it
+        }
+        return try {
+            fullCoverCache.getOrLoad(song.key) {
+                fetchDecodedCover(song, thumbnail = false, background = background, group = group)
+                    ?: error("Cover unavailable")
+            }.also { recordFullCoverSnapshot(song.key, it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun cancelPrefetch() {
@@ -275,6 +396,7 @@ internal class NativeCatalog(
         resolveJob = null
         cancelPrefetch()
         clearLyricsState()
+        clearCoverState()
         playbackTicket = (++serial).toString()
         selectedSong = null
         selected = track
@@ -300,7 +422,13 @@ internal class NativeCatalog(
         resolveJob?.cancel()
         cancelPrefetch()
         clearLyricsState()
+        // Seed synchronously from thumbnail or full-cover cache so switching songs never flashes empty.
+        clearCoverState(seed = fullCoverSnapshot[song.key] ?: thumbSnapshot[song.key])
         val ticket = (++serial).toString()
+        val lyricsGroup = "lyrics:$ticket"
+        val coverGroup = "cover:$ticket"
+        activeLyricsGroup = lyricsGroup
+        activeCoverGroup = coverGroup
         playbackTicket = ticket
         selected = null
         selectedSong = song
@@ -324,7 +452,7 @@ internal class NativeCatalog(
         }
         lyricsJob = scope.launch {
             val raw = try {
-                resolveLyricsCached(song, group = "lyrics:$ticket")
+                resolveLyricsCached(song, background = false, group = lyricsGroup)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -332,6 +460,14 @@ internal class NativeCatalog(
             }
             if (playbackTicket == ticket && raw.isNotBlank()) {
                 lyrics = LrcParser.parse(raw)
+            }
+        }
+        if (CoverUrlRules.resolveCoverRequest(song.source, song.artwork, thumbnail = false) != null) {
+            coverJob = scope.launch {
+                val full = loadFullCoverCached(song, background = false, group = coverGroup)
+                if (playbackTicket == ticket && full != null) {
+                    currentCover = full
+                }
             }
         }
     }
@@ -349,34 +485,80 @@ internal class NativeCatalog(
             if (prefetchDelayMs > 0L) delay(prefetchDelayMs)
             if (playbackTicket != ticket) return@launch
             try {
-                resolveStreamCached(nextSong, background = true, group = PREFETCH_GROUP)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Silent background prefetch failures never surface to UI.
+                coroutineScope {
+                    launch {
+                        try {
+                            resolveStreamCached(nextSong, background = true, group = PREFETCH_GROUP)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Silent background prefetch failures never surface to UI.
+                        }
+                    }
+                    launch {
+                        try {
+                            resolveLyricsCached(nextSong, background = true, group = PREFETCH_GROUP)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Silent background lyrics prefetch failures never surface to UI.
+                        }
+                    }
+                    if (CoverUrlRules.resolveCoverRequest(nextSong.source, nextSong.artwork, thumbnail = false) != null) {
+                        launch {
+                            try {
+                                if (coverCache.getIfFresh(nextSong.key) == null) {
+                                    coverCache.getOrLoad(nextSong.key) {
+                                        fetchDecodedCover(nextSong, thumbnail = true, background = true, group = PREFETCH_GROUP)
+                                            ?: error("Cover unavailable")
+                                    }.also { recordThumbSnapshot(nextSong.key, it) }
+                                }
+                                loadFullCoverCached(nextSong, background = true, group = PREFETCH_GROUP)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                // Silent background cover prefetch failures never surface to UI.
+                            }
+                        }
+                    }
+                }
             } finally {
                 if (playbackTicket == ticket) prefetchActive = false
             }
         }
     }
 
-    private suspend fun resolveLyricsCached(song: OnlineSong, group: String?): String =
+    private suspend fun resolveLyricsCached(
+        song: OnlineSong,
+        background: Boolean = false,
+        group: String?,
+    ): String =
         lyricsCache.getOrLoad(
             key = song.key,
             shouldCache = { it.isNotBlank() },
         ) {
-            resolveLyrics(song, group)
+            resolveLyrics(song, background, group)
         }
 
-    private suspend fun resolveLyrics(song: OnlineSong, group: String?): String {
+    private suspend fun resolveLyrics(
+        song: OnlineSong,
+        background: Boolean,
+        group: String?,
+    ): String {
         val headers = mapOf("User-Agent" to ONLINE_USER_AGENT)
         if (song.source == MusicSource.Cloud) {
-            return parseNeteaseLyrics(fetchHost(HttpFetchSpec(neteaseLyricUrl(song.id), headers), group = group))
+            return parseNeteaseLyrics(
+                fetchHost(HttpFetchSpec(neteaseLyricUrl(song.id), headers), background = background, group = group),
+            )
         }
         val query = LyricMatcher.extractLookupQuery(song) ?: return ""
         suspend fun lookup(q: com.xianqi.music.lyrics.LyricQuery): List<com.xianqi.music.lyrics.LyricCandidate> {
             val body = try {
-                fetchHost(HttpFetchSpec(neteaseLyricSearchUrl(q.searchQuery), headers), group = group)
+                fetchHost(
+                    HttpFetchSpec(neteaseLyricSearchUrl(q.searchQuery), headers),
+                    background = background,
+                    group = group,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -388,19 +570,32 @@ internal class NativeCatalog(
         if (ranked.isEmpty() && !query.requireArtistMatch && query.artistHint.isNotBlank()) {
             ranked = lookup(query.copy(artistHint = "", searchQuery = query.title))
         }
-        var plainFallback = ""
-        for (candidate in ranked) {
-            val raw = try {
-                parseNeteaseLyrics(fetchHost(HttpFetchSpec(neteaseLyricUrl(candidate.id), headers), group = group))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                ""
+        if (ranked.isEmpty()) return ""
+        val raceGroup = "${group.orEmpty()}:cand"
+        val race = try {
+            withTimeoutOrNull(6_000L) {
+                LyricMatcher.raceLyricCandidates(ranked, maxParallel = 4) { candidate ->
+                    try {
+                        parseNeteaseLyrics(
+                            fetchHost(
+                                HttpFetchSpec(neteaseLyricUrl(candidate.id), headers),
+                                background = background,
+                                group = raceGroup,
+                            ),
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
             }
-            if (LyricMatcher.isUsableSyncedLyrics(raw)) return raw
-            if (plainFallback.isEmpty() && raw.isNotBlank()) plainFallback = raw
+        } catch (e: CancellationException) {
+            gate.cancelQueued(raceGroup)
+            throw e
         }
-        return plainFallback
+        gate.cancelQueued(raceGroup)
+        return race?.text.orEmpty()
     }
 
     private suspend fun resolveStreamCached(

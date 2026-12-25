@@ -125,6 +125,16 @@ internal fun SearchTab(
             item("native-playback") {
                 Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        val activeSong = native.selectedSong
+                        if (activeSong != null) {
+                            TrackArtwork(
+                                trackId = activeSong.key.hashCode().toLong(),
+                                title = activeSong.title,
+                                bitmap = native.currentCover,
+                                modifier = Modifier.padding(end = 10.dp).size(40.dp),
+                                cornerRadius = 8.dp,
+                            )
+                        }
                         Text(
                             listOfNotNull(native.activeTitle, native.playback.label.takeIf(String::isNotEmpty))
                                 .joinToString(" · "),
@@ -549,6 +559,23 @@ private fun NativeResultRow(
     song: OnlineSong? = null,
 ) {
     Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (song != null && track == null) {
+            val isCurrent = catalog.selected == null && catalog.selectedSong?.key == song.key
+            val thumb by produceState(
+                initialValue = catalog.cachedThumbnail(song),
+                key1 = song.key,
+            ) {
+                if (value == null) value = catalog.thumbnail(song)
+            }
+            val displayBitmap = if (isCurrent) catalog.currentCover ?: thumb else thumb
+            TrackArtwork(
+                trackId = song.key.hashCode().toLong(),
+                title = title,
+                bitmap = displayBitmap,
+                modifier = Modifier.padding(end = 12.dp).size(44.dp),
+                cornerRadius = 9.dp,
+            )
+        }
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             val aliasColor = Palette.TextSecondary
             val alias = song?.alias.orEmpty()
