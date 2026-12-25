@@ -459,8 +459,8 @@ internal class MusicSources(
         }
         val bytes = HttpTransport.openAndRun(
             url = URL(checkedUrl(link).toString()),
-            connectTimeoutMs = 5_000,
-            readTimeoutMs = 7_000,
+            connectTimeoutMs = if (thumbnail) 3_500 else 5_000,
+            readTimeoutMs = if (thumbnail) 4_000 else 7_000,
             followRedirects = true,
             headers = headers,
         ) { connection ->

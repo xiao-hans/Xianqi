@@ -42,6 +42,7 @@ class PlaybackService : MediaSessionService() {
         fun updateOnlineQuery(query: String) = engine.updateOnlineQuery(query)
         fun clearRecentQueries() = engine.clearRecentQueries()
         fun searchOnline(queryOverride: String?) = engine.searchOnline(queryOverride)
+        fun cachedThumbnail(song: OnlineSong) = engine.cachedThumbnail(song)
         suspend fun thumbnail(song: OnlineSong) = engine.thumbnail(song)
         fun choosePlaylist(song: OnlineSong?) = engine.choosePlaylist(song)
         fun createOnlinePlaylist(name: String) = engine.createOnlinePlaylist(name)

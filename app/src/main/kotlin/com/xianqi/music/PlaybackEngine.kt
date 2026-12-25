@@ -106,8 +106,10 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
     private var cover: androidx.compose.ui.graphics.ImageBitmap? = null
     private var metadataJob: Job? = null
     private var activeMetaGroup: String? = null
-    private val thumbnails = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(96)
-    private val thumbnailSlots = Semaphore(3)
+    private val thumbnails = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(128)
+    // Separate fast domestic vs slow overseas thumbnail lanes so 3s Audius CDN nodes never stall Cloud/Kuwo/Bilibili covers.
+    private val fastThumbSlots = Semaphore(6)
+    private val slowThumbSlots = Semaphore(2)
     private val thumbnailInFlight = ConcurrentHashMap<String, Deferred<androidx.compose.ui.graphics.ImageBitmap?>>()
     private var fallbackJob: Job? = null
     private var attemptedFallback = false
@@ -283,10 +285,29 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
                     chartCache.invalidate(Chart.Hot)
                     chartCache.invalidate(Chart.Trending)
                 }
-                val results = coroutineScope {
-                    listOf(Chart.Hot, Chart.Trending).map { section ->
-                        async {
-                            try {
+                val chartSlots = Array<List<OnlineSong>>(2) { emptyList() }
+                val chartDone = BooleanArray(2)
+                suspend fun publishDiscover() {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (id != mixReqId) return@withContext
+                        val hot = chartSlots[0]
+                        val trending = chartSlots[1]
+                        val merged = mergeSearchResults(listOf(hot, trending))
+                        val bothDone = chartDone[0] && chartDone[1]
+                        if (merged.isNotEmpty() || bothDone) {
+                            online = online.copy(
+                                mixSongs = merged,
+                                mixMessage = if (bothDone && merged.isEmpty()) "暂时无法加载推荐内容，请检查网络后重试" else "",
+                                mixFailed = bothDone && merged.isEmpty(),
+                            )
+                            refresh()
+                        }
+                    }
+                }
+                coroutineScope {
+                    listOf(Chart.Hot, Chart.Trending).forEachIndexed { idx, section ->
+                        launch {
+                            val list = try {
                                 runNetworkIo(background = true, group = "discover") {
                                     client.chart(section)
                                 }.orEmpty()
@@ -295,18 +316,26 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
                             } catch (_: Exception) {
                                 emptyList()
                             }
+                            if (list.isNotEmpty()) chartCache.put(section, list)
+                            chartSlots[idx] = list
+                            chartDone[idx] = true
+                            publishDiscover()
+                            // Pre-warm the first 10 domestic covers immediately when Hot arrives.
+                            if (section == Chart.Hot && list.isNotEmpty()) {
+                                list.take(10).forEach { song ->
+                                    launch {
+                                        try {
+                                            thumbnail(song)
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+                                }
+                            }
                         }
-                    }.awaitAll()
+                    }
                 }
-                if (id != mixReqId) return@launch
-                results.getOrNull(0)?.takeIf { it.isNotEmpty() }?.let { chartCache.put(Chart.Hot, it) }
-                results.getOrNull(1)?.takeIf { it.isNotEmpty() }?.let { chartCache.put(Chart.Trending, it) }
-                val songs = mergeSearchResults(results)
-                online = online.copy(
-                    mixSongs = songs,
-                    mixMessage = if (songs.isEmpty()) "暂时无法加载推荐内容，请检查网络后重试" else "",
-                    mixFailed = songs.isEmpty(),
-                )
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -920,6 +949,14 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
         }
     }
 
+    fun cachedThumbnail(song: OnlineSong): androidx.compose.ui.graphics.ImageBitmap? =
+        thumbnails.get(song.key)
+
+    private fun thumbLaneFor(source: MusicSource): Semaphore = when (source) {
+        MusicSource.Audius, MusicSource.JioSaavn, MusicSource.CcMixter -> slowThumbSlots
+        else -> fastThumbSlots
+    }
+
     suspend fun thumbnail(song: OnlineSong): androidx.compose.ui.graphics.ImageBitmap? {
         val key = song.key
         thumbnails.get(key)?.let { return it }
@@ -933,10 +970,12 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
                     thumbnails.put(key, disk)
                     return@async disk
                 }
-                thumbnailSlots.withPermit {
+                val lane = thumbLaneFor(song.source)
+                val group = if (lane === slowThumbSlots) "thumbs-slow" else "thumbs"
+                lane.withPermit {
                     thumbnails.get(key)?.let { return@withPermit it }
                     val image = try {
-                        runNetworkIo(background = true, group = "thumbs") {
+                        runNetworkIo(background = true, group = group) {
                             client.cover(song, thumbnail = true)
                         }
                     } catch (e: CancellationException) {

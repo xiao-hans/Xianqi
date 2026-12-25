@@ -113,6 +113,7 @@ interface OnlineActions : SearchActions {
     fun playOnlineQueue(songs: List<OnlineSong>, startIndex: Int)
     fun shuffleOnlineQueue(songs: List<OnlineSong>)
     fun replaceWithAlternative(song: OnlineSong)
+    fun cachedThumbnail(song: OnlineSong): ImageBitmap? = null
     suspend fun thumbnail(song: OnlineSong): ImageBitmap?
     fun choosePlaylist(song: OnlineSong?)
     fun createOnlinePlaylist(name: String)
@@ -302,8 +303,8 @@ internal fun OnlineTrackRow(
     onRemove: (() -> Unit)? = null,
     currentCover: ImageBitmap? = null,
 ) {
-    val thumbnail by produceState<ImageBitmap?>(null, song.key) {
-        value = actions.thumbnail(song)
+    val thumbnail by produceState<ImageBitmap?>(actions.cachedThumbnail(song), song.key) {
+        if (value == null) value = actions.thumbnail(song)
     }
     val resolvedBitmap = if (isCurrent && currentCover != null) currentCover else thumbnail
     val subtitleText = song.artist.ifBlank { "未知艺人" }
@@ -486,8 +487,8 @@ internal fun OnlineChartDetailView(
     val gradient = chartGradient(chart)
     val songs = state.chartSongs
     val leadSong = songs.firstOrNull()
-    val leadCover by produceState<ImageBitmap?>(null, leadSong?.key) {
-        value = leadSong?.let { actions.thumbnail(it) }
+    val leadCover by produceState<ImageBitmap?>(leadSong?.let(actions::cachedThumbnail), leadSong?.key) {
+        if (value == null) value = leadSong?.let { actions.thumbnail(it) }
     }
 
     LazyColumn(
@@ -681,8 +682,8 @@ internal fun OnlinePlaylistDetailView(
     val isLikedList = name == LIKED
     val songs = state.shelf.lists[name].orEmpty()
     val leadSong = songs.firstOrNull()
-    val leadCover by produceState<ImageBitmap?>(null, leadSong?.key) {
-        value = leadSong?.let { actions.thumbnail(it) }
+    val leadCover by produceState<ImageBitmap?>(leadSong?.let(actions::cachedThumbnail), leadSong?.key) {
+        if (value == null) value = leadSong?.let { actions.thumbnail(it) }
     }
     val style = coverStyleFor(name.hashCode().toLong(), name)
     val gradient = if (isLikedList) {
@@ -879,8 +880,8 @@ internal fun OnlineShelfTab(
 ) {
     val likedSongs = shelf.likedSongs
     val likedLead = likedSongs.firstOrNull()
-    val likedCover by produceState<ImageBitmap?>(null, likedLead?.key) {
-        value = likedLead?.let { actions.thumbnail(it) }
+    val likedCover by produceState<ImageBitmap?>(likedLead?.let(actions::cachedThumbnail), likedLead?.key) {
+        if (value == null) value = likedLead?.let { actions.thumbnail(it) }
     }
     val customNames = shelf.customPlaylistNames
 
@@ -1002,8 +1003,8 @@ internal fun OnlineShelfTab(
                         rowItems.forEach { name ->
                             val songs = shelf.lists[name].orEmpty()
                             val first = songs.firstOrNull()
-                            val cover by produceState<ImageBitmap?>(null, first?.key) {
-                                value = first?.let { actions.thumbnail(it) }
+                            val cover by produceState<ImageBitmap?>(first?.let(actions::cachedThumbnail), first?.key) {
+                                if (value == null) value = first?.let { actions.thumbnail(it) }
                             }
                             GlassSurface(
                                 shape = RoundedCornerShape(18.dp),

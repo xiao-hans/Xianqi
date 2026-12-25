@@ -102,8 +102,8 @@ private fun OnlineDiscoverHome(
     val mixSongs = online.mixSongs
     val isPlayingNow = state.playRequested && state.stage == Stage.Playing
     val leadSong = mixSongs.firstOrNull()
-    val leadCover by produceState<ImageBitmap?>(null, leadSong?.key) {
-        value = leadSong?.let { onlineActions.thumbnail(it) }
+    val leadCover by produceState<ImageBitmap?>(leadSong?.let(onlineActions::cachedThumbnail), leadSong?.key) {
+        if (value == null) value = leadSong?.let { onlineActions.thumbnail(it) }
     }
     val heroStart = lerp(Palette.BrandSecondary, Color(0xFF0A0D12), 0.72f)
     val heroEnd = lerp(Palette.Brand, Color(0xFF0A0D12), 0.56f)

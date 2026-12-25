@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity(), LibraryActions, OnlineActions {
     override fun playOnlineQueue(songs: List<OnlineSong>, startIndex: Int) { controls?.playOnlineQueue(songs, startIndex, openExternalUri) }
     override fun shuffleOnlineQueue(songs: List<OnlineSong>) { controls?.shuffleOnlineQueue(songs, openExternalUri) }
     override fun replaceWithAlternative(song: OnlineSong) { controls?.replaceWithAlternative(song) }
+    override fun cachedThumbnail(song: OnlineSong) = controls?.cachedThumbnail(song)
     override suspend fun thumbnail(song: OnlineSong) = controls?.thumbnail(song)
     override fun choosePlaylist(song: OnlineSong?) { controls?.choosePlaylist(song) }
     override fun createOnlinePlaylist(name: String) { controls?.createOnlinePlaylist(name) }
