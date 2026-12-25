@@ -2,8 +2,15 @@ package com.xianqi.music.search
 
 import com.xianqi.music.library.Library
 import com.xianqi.music.library.Track
+import com.xianqi.music.net.ConcurrencyGate
+import com.xianqi.music.net.SourceHealthRegistry
+import com.xianqi.music.net.SourceHealthRules
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.Test
 
@@ -75,5 +82,98 @@ class SearchServiceTest {
             query = "晴天 周杰伦",
         )
         assertEquals(listOf("exactPair", "aliasOnly", "titleOnly"), multiTerm.map { it.id })
+    }
+
+    @Test fun progressiveSearchEmitsFastResultsBeforeSlowProviderCompletes() = runBlocking {
+        val slowGate = CompletableDeferred<Unit>()
+        val firstBatchSeen = CompletableDeferred<Unit>()
+        val emissions = mutableListOf<SearchService.Progress>()
+        val health = SourceHealthRegistry()
+
+        val service = SearchService { source, query ->
+            when (source) {
+                MusicSource.Cloud -> listOf(OnlineSong("1", "Piano", "Fast", source))
+                MusicSource.Kuwo -> {
+                    slowGate.await()
+                    listOf(OnlineSong("2", "Piano", "Slow", source))
+                }
+                MusicSource.Bilibili -> error("boom")
+                else -> emptyList()
+            }
+        }
+
+        val job = launch {
+            service.queryProgressive(
+                query = "piano",
+                library = Library(),
+                missing = emptySet(),
+                extension = null,
+                health = health,
+                perProviderTimeoutMs = 5_000L,
+            ) { progress ->
+                emissions.add(progress)
+                if (!progress.isComplete && progress.songs.any { it.id == "1" }) {
+                    firstBatchSeen.complete(Unit)
+                }
+            }
+        }
+
+        // Fast provider emits before slow provider is released.
+        firstBatchSeen.await()
+        assertTrue(emissions.any { !it.isComplete && it.songs.map(OnlineSong::id) == listOf("1") })
+        slowGate.complete(Unit)
+        job.join()
+
+        val final = emissions.last()
+        assertTrue(final.isComplete)
+        assertEquals(listOf("1", "2"), final.songs.map { it.id })
+        assertEquals("部分结果暂时无法加载", final.message)
+        assertEquals(1, health.healthOf(MusicSource.Cloud)?.score)
+        assertEquals(-1, health.healthOf(MusicSource.Bilibili)?.score)
+        assertEquals(0, health.healthOf(MusicSource.Audius)?.score)
+        assertEquals(SourceHealthRules.Outcome.SuccessNoData, health.healthOf(MusicSource.Audius)?.lastOutcome)
+    }
+
+    @Test fun gateCancelledProviderDoesNotPenalizeHealth() = runBlocking {
+        val gate = ConcurrencyGate(limit = 1, reservedForForeground = 0)
+        val health = SourceHealthRegistry()
+        val hold = CompletableDeferred<Unit>()
+        val holderStarted = CompletableDeferred<Unit>()
+
+        val holder = launch {
+            gate.run {
+                holderStarted.complete(Unit)
+                hold.await()
+            }
+        }
+        holderStarted.await()
+
+        val service = SearchService { source, _ ->
+            listOf(OnlineSong("1", "Piano", source.name, source))
+        }
+        val queryJob = launch {
+            service.queryProgressive(
+                query = "piano",
+                library = Library(),
+                missing = emptySet(),
+                extension = null,
+                health = health,
+                gate = gate,
+                requestGroup = "drop-me",
+            ) {}
+        }
+        val deadline = kotlin.time.TimeSource.Monotonic.markNow() + kotlin.time.Duration.parse("2s")
+        while (gate.pendingCount() < SearchService.builtInProviders.size && deadline.hasNotPassedNow()) {
+            kotlinx.coroutines.delay(5)
+        }
+        assertEquals(SearchService.builtInProviders.size, gate.pendingCount())
+        assertEquals(SearchService.builtInProviders.size, gate.cancelQueued("drop-me"))
+        queryJob.join()
+        hold.complete(Unit)
+        holder.join()
+
+        for (source in SearchService.builtInProviders) {
+            assertNull(health.healthOf(source), "Gate-cancelled provider $source must not record health failure")
+        }
     }
 }

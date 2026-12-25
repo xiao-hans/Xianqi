@@ -23,7 +23,6 @@ import com.xianqi.music.ui.decodeHtmlEntities
 import com.xianqi.music.ui.isSafePublicHttpsUrl
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import kotlin.math.round
@@ -297,35 +296,28 @@ internal class MusicSources(private val endpoint: (MusicSource) -> String) {
         thumbnail: Boolean,
         extraHeaders: Map<String, String> = emptyMap(),
     ): androidx.compose.ui.graphics.ImageBitmap? {
-        val connection = URL(checkedUrl(link).toString()).openConnection() as HttpURLConnection
-        try {
-            connection.connectTimeout = 5000
-            connection.readTimeout = 7000
-            connection.setRequestProperty("User-Agent", ONLINE_USER_AGENT)
-            extraHeaders.forEach { (k, v) -> connection.setRequestProperty(k, v) }
-            val options = BitmapFactory.Options().apply { inSampleSize = 1 }
-            val bytes = connection.inputStream.use { input ->
-                val buffer = ByteArray(8192)
-                val output = java.io.ByteArrayOutputStream()
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    require(output.size() + read <= 4_000_000)
-                    output.write(buffer, 0, read)
-                }
-                output.toByteArray()
-            }
-            options.inJustDecodeBounds = true
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-            val maxSize = if (thumbnail) 180 else 1024
-            while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > maxSize) {
-                options.inSampleSize *= 2
-            }
-            options.inJustDecodeBounds = false
-            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
-        } finally {
-            connection.disconnect()
+        val headers = buildMap {
+            put("User-Agent", ONLINE_USER_AGENT)
+            putAll(extraHeaders)
         }
+        val bytes = HttpTransport.openAndRun(
+            url = URL(checkedUrl(link).toString()),
+            connectTimeoutMs = 5_000,
+            readTimeoutMs = 7_000,
+            followRedirects = true,
+            headers = headers,
+        ) { connection ->
+            HttpTransport.readBytes64K(connection, maxBytes = 4_000_000)
+        }
+        val options = BitmapFactory.Options().apply { inSampleSize = 1 }
+        options.inJustDecodeBounds = true
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        val maxSize = if (thumbnail) 180 else 1024
+        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > maxSize) {
+            options.inSampleSize *= 2
+        }
+        options.inJustDecodeBounds = false
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
     }
 
     fun resolve(source: MusicSource, song: OnlineSong): ResolvedStream {
@@ -474,13 +466,17 @@ internal class MusicSources(private val endpoint: (MusicSource) -> String) {
         var current = upgradeIfAllowed(rawUrl, allowUpgradeHost)
         repeat(5) {
             require(isSafePublicHttpsUrl(current.toString()))
-            val connection = current.openConnection() as HttpURLConnection
-            try {
-                connection.instanceFollowRedirects = false
-                connection.connectTimeout = 6000
-                connection.readTimeout = 8000
-                headers.forEach { (k, v) -> connection.setRequestProperty(k, v) }
-                connection.setRequestProperty("Range", "bytes=0-255")
+            val reqHeaders = buildMap {
+                putAll(headers)
+                put("Range", "bytes=0-255")
+            }
+            val nextUrl = HttpTransport.openAndRun(
+                url = current,
+                connectTimeoutMs = 6_000,
+                readTimeoutMs = 8_000,
+                followRedirects = false,
+                headers = reqHeaders,
+            ) { connection ->
                 when (connection.responseCode) {
                     200, 206 -> {
                         val type = connection.contentType.orEmpty().substringBefore(';').lowercase()
@@ -488,19 +484,20 @@ internal class MusicSources(private val endpoint: (MusicSource) -> String) {
                             type == "application/octet-stream" ||
                             (acceptVideoMp4 && type == "video/mp4")
                         require(validType) { "Unexpected content type: $type" }
-                        require(connection.inputStream.use { it.read() } >= 0)
-                        return checkedUrl(current.toString())
+                        val (eof, hasData) = HttpTransport.probeAndDrain(connection)
+                        require(hasData)
+                        eof to null
                     }
                     301, 302, 303, 307, 308 -> {
                         val location = requireNotNull(connection.getHeaderField("Location"))
                         val target = URL(current, location)
-                        current = upgradeIfAllowed(target.toString(), allowUpgradeHost)
+                        false to upgradeIfAllowed(target.toString(), allowUpgradeHost)
                     }
                     else -> error("Stream unavailable: HTTP ${connection.responseCode}")
                 }
-            } finally {
-                connection.disconnect()
             }
+            if (nextUrl == null) return checkedUrl(current.toString())
+            current = nextUrl
         }
         error("Too many redirects")
     }
@@ -521,30 +518,32 @@ internal class MusicSources(private val endpoint: (MusicSource) -> String) {
     private fun cloudStream(id: Long): Uri {
         var url = URL("https://music.163.com/song/media/outer/url?id=$id.mp3")
         repeat(5) {
-            val connection = url.openConnection() as HttpURLConnection
-            try {
-                connection.instanceFollowRedirects = false
-                connection.connectTimeout = 6000
-                connection.readTimeout = 8000
-                connection.setRequestProperty("Range", "bytes=0-255")
+            val nextUrl = HttpTransport.openAndRun(
+                url = url,
+                connectTimeoutMs = 6_000,
+                readTimeoutMs = 8_000,
+                followRedirects = false,
+                headers = mapOf("Range" to "bytes=0-255"),
+            ) { connection ->
                 when (connection.responseCode) {
                     200, 206 -> {
                         val type = connection.contentType.orEmpty().substringBefore(';')
                         require(type.startsWith("audio/") || type == "application/octet-stream")
-                        require(connection.inputStream.use { it.read() } >= 0)
-                        return checkedUrl(url.toString())
+                        val (eof, hasData) = HttpTransport.probeAndDrain(connection)
+                        require(hasData)
+                        eof to null
                     }
                     301, 302, 303, 307, 308 -> {
                         val target = URL(url, requireNotNull(connection.getHeaderField("Location")))
                         require(target.protocol in listOf("http", "https"))
                         require(target.host.endsWith(".music.126.net") || target.host.endsWith(".music.163.com"))
-                        url = URL("https", target.host, target.file)
+                        false to URL("https", target.host, target.file)
                     }
                     else -> error("Stream unavailable")
                 }
-            } finally {
-                connection.disconnect()
             }
+            if (nextUrl == null) return checkedUrl(url.toString())
+            url = nextUrl
         }
         error("Too many redirects")
     }
@@ -561,30 +560,31 @@ internal class MusicSources(private val endpoint: (MusicSource) -> String) {
         require(json.optInt("code") == 200)
         var url = normalizeKuwoStreamUrl(json.optString("url").trim())
         repeat(5) {
-            val connection = url.openConnection() as HttpURLConnection
-            try {
-                connection.instanceFollowRedirects = false
-                connection.connectTimeout = 6000
-                connection.readTimeout = 8000
-                connection.setRequestProperty("User-Agent", ONLINE_USER_AGENT)
-                connection.setRequestProperty("Range", "bytes=0-255")
+            val nextUrl = HttpTransport.openAndRun(
+                url = url,
+                connectTimeoutMs = 6_000,
+                readTimeoutMs = 8_000,
+                followRedirects = false,
+                headers = mapOf("User-Agent" to ONLINE_USER_AGENT, "Range" to "bytes=0-255"),
+            ) { connection ->
                 when (connection.responseCode) {
                     200, 206 -> {
                         val type = connection.contentType.orEmpty().substringBefore(';')
                         require(type.startsWith("audio/") || type == "application/octet-stream")
-                        require(connection.inputStream.use { it.read() } >= 0)
+                        val (eof, hasData) = HttpTransport.probeAndDrain(connection)
+                        require(hasData)
                         require(!url.path.endsWith(KUWO_VIP_NOTICE_PATH))
-                        return checkedUrl(url.toString())
+                        eof to null
                     }
                     301, 302, 303, 307, 308 -> {
                         val target = URL(url, requireNotNull(connection.getHeaderField("Location")))
-                        url = normalizeKuwoStreamUrl(target.toString())
+                        false to normalizeKuwoStreamUrl(target.toString())
                     }
                     else -> error("Stream unavailable")
                 }
-            } finally {
-                connection.disconnect()
             }
+            if (nextUrl == null) return checkedUrl(url.toString())
+            url = nextUrl
         }
         error("Too many redirects")
     }
@@ -615,27 +615,19 @@ internal class MusicSources(private val endpoint: (MusicSource) -> String) {
         JSONArray(fetchBody(url, headers))
 
     private fun fetchBody(url: String, headers: Map<String, String> = emptyMap()): String {
-        val connection = URL(checkedUrl(url).toString()).openConnection() as HttpURLConnection
-        try {
-            connection.connectTimeout = 6000
-            connection.readTimeout = 10000
-            connection.instanceFollowRedirects = false
-            connection.setRequestProperty("User-Agent", ONLINE_USER_AGENT)
-            headers.forEach { (k, v) -> connection.setRequestProperty(k, v) }
+        val reqHeaders = buildMap {
+            put("User-Agent", ONLINE_USER_AGENT)
+            putAll(headers)
+        }
+        return HttpTransport.openAndRun(
+            url = URL(checkedUrl(url).toString()),
+            connectTimeoutMs = 6_000,
+            readTimeoutMs = 10_000,
+            followRedirects = false,
+            headers = reqHeaders,
+        ) { connection ->
             require(connection.responseCode == 200)
-            return connection.inputStream.bufferedReader().use { reader ->
-                val buffer = CharArray(8192)
-                buildString {
-                    while (true) {
-                        val count = reader.read(buffer)
-                        if (count < 0) break
-                        require(length + count <= 2_000_000)
-                        append(buffer, 0, count)
-                    }
-                }
-            }.trim()
-        } finally {
-            connection.disconnect()
+            HttpTransport.readText64K(connection, maxChars = 2_000_000)
         }
     }
 

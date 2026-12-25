@@ -44,7 +44,8 @@ internal object PlayerSingleton {
                 .setConnectTimeoutMs(8_000)
                 .setReadTimeoutMs(10_000)
                 .setAllowCrossProtocolRedirects(false)
-            val data = ResolvingDataSource.Factory(DefaultDataSource.Factory(appContext, httpFactory)) { spec ->
+            val cachedHttpFactory = MediaAudioCache.wrap(appContext, httpFactory)
+            val data = ResolvingDataSource.Factory(DefaultDataSource.Factory(appContext, cachedHttpFactory)) { spec ->
                 streamResolver?.invoke(spec) ?: spec
             }
             val created = ExoPlayer.Builder(appContext)

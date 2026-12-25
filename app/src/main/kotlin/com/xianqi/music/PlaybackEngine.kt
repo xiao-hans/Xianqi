@@ -16,6 +16,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import com.xianqi.music.library.Library
 import com.xianqi.music.library.LibraryEdit
 import com.xianqi.music.library.Track
+import com.xianqi.music.net.ConcurrencyGate
+import com.xianqi.music.net.SourceHealthRegistry
+import com.xianqi.music.net.SourceHealthRules
+import com.xianqi.music.net.TtlMemoryCache
 import com.xianqi.music.player.*
 import com.xianqi.music.ui.Chart
 import com.xianqi.music.ui.LibraryState
@@ -25,6 +29,7 @@ import com.xianqi.music.ui.OnlineSong
 import com.xianqi.music.ui.OnlineState
 import com.xianqi.music.search.mergeSearchResults
 import com.xianqi.music.search.SearchService
+import com.xianqi.music.search.SearchSession
 import com.xianqi.music.ui.withQueryDraft
 import com.xianqi.music.ui.withSearchRejected
 import java.io.ByteArrayOutputStream
@@ -69,8 +74,32 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
     @Volatile private var streams = emptyList<Stream>()
     private val stream get() = streams.getOrNull(player.currentMediaItemIndex)
     private val searchService = SearchService { source, query ->
-        withContext(Dispatchers.IO) { client.search(source, query) }
+        withContext(Dispatchers.IO) { HttpTransport.withCancelHook { client.search(source, query) } }
     }
+    private val searchSession = SearchSession()
+    private val sourceHealth = SourceHealthRegistry()
+    private val searchCache = TtlMemoryCache<String, List<OnlineSong>>(
+        maxEntries = 32,
+        ttlMs = 180_000L,
+        loaderDispatcher = Dispatchers.IO,
+    )
+    private val streamCache = TtlMemoryCache<String, ResolvedStream>(
+        maxEntries = 64,
+        ttlMs = 240_000L,
+        loaderDispatcher = Dispatchers.IO,
+    )
+    private val lyricsCache = TtlMemoryCache<String, String>(
+        maxEntries = 128,
+        ttlMs = 1_800_000L,
+        loaderDispatcher = Dispatchers.IO,
+    )
+    private val chartCache = TtlMemoryCache<Chart, List<OnlineSong>>(
+        maxEntries = 8,
+        ttlMs = 600_000L,
+        loaderDispatcher = Dispatchers.IO,
+    )
+    private var prefetchJob: Job? = null
+    private var activeSearchGroup: String? = null
     private val onlineStore by lazy { OnlineStore(appContext.getSharedPreferences("online_library", Context.MODE_PRIVATE)) }
     private var shelf = OnlineShelf()
     private var onlineTrack: Track? = null
@@ -92,16 +121,76 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
 
     private val endpoints by lazy { appContext.getSharedPreferences("online_sources", Context.MODE_PRIVATE) }
     private var online = OnlineState()
-    private val chartCache = mutableMapOf<Chart, List<OnlineSong>>()
     private var mixJob: Job? = null
     private var chartJob: Job? = null
     private var searchOnlineJob: Job? = null
     private var altJob: Job? = null
     private var mixReqId = 0L
     private var chartReqId = 0L
-    private var searchReqId = 0L
     private var altReqId = 0L
     private var pendingDiscoverForce: Boolean? = null
+
+    private suspend fun <T> runNetworkIo(
+        background: Boolean,
+        group: String?,
+        block: () -> T,
+    ): T? = ConcurrencyGate.outbound.run(background = background, group = group) {
+        withContext(Dispatchers.IO) {
+            HttpTransport.withCancelHook(block)
+        }
+    }
+
+    private suspend fun resolveStreamCached(
+        song: OnlineSong,
+        background: Boolean,
+        group: String?,
+    ): ResolvedStream? {
+        return try {
+            streamCache.getOrLoad(song.key) {
+                val resolved = runNetworkIo(background = background, group = group) {
+                    client.resolve(song.source, song)
+                } ?: throw CancellationException("Stream resolve dropped from queue")
+                sourceHealth.record(song.source, SourceHealthRules.Outcome.Ok)
+                resolved
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            sourceHealth.record(song.source, SourceHealthRules.Outcome.Failed)
+            null
+        }
+    }
+
+    private fun cancelPrefetch() {
+        prefetchJob?.cancel()
+        prefetchJob = null
+        scope.launch { ConcurrencyGate.outbound.cancelQueued(PREFETCH_GROUP) }
+    }
+
+    private fun scheduleNextPrefetch(entryId: String, origin: PlaybackToken) {
+        cancelPrefetch()
+        if (streams.size <= 1) return
+        val currentIdx = streams.indexOfFirst { it.entry.id == entryId }
+        if (currentIdx < 0) return
+        val nextIdx = when {
+            currentIdx + 1 < streams.size -> currentIdx + 1
+            settings.repeatMode == RepeatMode.All -> 0
+            else -> return
+        }
+        val nextSong = streams.getOrNull(nextIdx)?.takeIf { it.trackId == null }?.song ?: return
+        if (nextSong.source == MusicSource.Youtube) return
+        prefetchJob = scope.launch {
+            delay(350L)
+            if (playback.token != origin || player.currentMediaItem?.mediaId != entryId) return@launch
+            try {
+                resolveStreamCached(nextSong, background = true, group = PREFETCH_GROUP)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Silent background prefetch failures never surface to UI.
+            }
+        }
+    }
 
     private fun launchDiscover(force: Boolean) {
         if (!force && (online.mixSongs.isNotEmpty() || online.mixBusy || online.mixFailed)) return
@@ -111,11 +200,17 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
         refresh()
         mixJob = scope.launch {
             try {
+                if (force) {
+                    chartCache.invalidate(Chart.Hot)
+                    chartCache.invalidate(Chart.Trending)
+                }
                 val results = coroutineScope {
                     listOf(Chart.Hot, Chart.Trending).map { section ->
-                        async(Dispatchers.IO) {
+                        async {
                             try {
-                                client.chart(section)
+                                runNetworkIo(background = true, group = "discover") {
+                                    client.chart(section)
+                                }.orEmpty()
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Exception) {
@@ -125,8 +220,8 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
                     }.awaitAll()
                 }
                 if (id != mixReqId) return@launch
-                results.getOrNull(0)?.takeIf { it.isNotEmpty() }?.let { chartCache[Chart.Hot] = it }
-                results.getOrNull(1)?.takeIf { it.isNotEmpty() }?.let { chartCache[Chart.Trending] = it }
+                results.getOrNull(0)?.takeIf { it.isNotEmpty() }?.let { chartCache.put(Chart.Hot, it) }
+                results.getOrNull(1)?.takeIf { it.isNotEmpty() }?.let { chartCache.put(Chart.Trending, it) }
                 val songs = mergeSearchResults(results)
                 online = online.copy(
                     mixSongs = songs,
@@ -192,12 +287,17 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
             val id = spec.uri.lastPathSegment
             val item = streams.firstOrNull { it.entry.id == id } ?: throw IOException("Expired queue item")
             try {
-                val resolved = client.resolve(item.song.source, item.song)
+                val resolved = runBlocking {
+                    resolveStreamCached(item.song, background = false, group = "play:${item.entry.id}")
+                } ?: throw IOException("Stream unavailable")
                 if (streams.none { it.entry.id == id }) throw IOException("Queue changed")
                 spec.buildUpon()
                     .setUri(resolved.uri)
                     .setHttpRequestHeaders(resolved.headers)
+                    .setKey("song:${item.song.key}")
                     .build()
+            } catch (e: IOException) {
+                throw e
             } catch (e: Exception) {
                 throw IOException("Stream unavailable", e)
             }
@@ -221,6 +321,8 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
                 val current = stream ?: return
                 if (current.trackId != null) return
                 if (token.entryId != current.entry.id || player.currentMediaItem?.mediaId != token.entryId) return
+                MediaAudioCache.remove("song:${current.song.key}")
+                scope.launch { streamCache.invalidate(current.song.key) }
                 if (attemptedFallback || !current.song.source.builtIn || current.song.artist.isBlank()) {
                     notice = "当前版本不可用，可在播放页选择其他版本"
                     refresh()
@@ -231,12 +333,14 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
                 val index = player.currentMediaItemIndex
                 val position = player.currentPosition.coerceAtLeast(0L)
                 fallbackJob = scope.launch {
-                    val alternative = withContext(Dispatchers.IO) {
-                        targets.firstNotNullOfOrNull { target ->
-                            runCatching { client.search(target, current.song.title) }.getOrNull()?.firstOrNull {
-                                it.title.trim().equals(current.song.title.trim(), true) &&
-                                    it.artist.trim().equals(current.song.artist.trim(), true)
+                    val alternative = targets.firstNotNullOfOrNull { target ->
+                        runCatching {
+                            runNetworkIo(background = false, group = "fallback:${token.entryId}") {
+                                client.search(target, current.song.title)
                             }
+                        }.getOrNull()?.firstOrNull {
+                            it.title.trim().equals(current.song.title.trim(), true) &&
+                                it.artist.trim().equals(current.song.artist.trim(), true)
                         }
                     }
                     if (playback.token != token || player.currentMediaItem?.mediaId != token.entryId ||
@@ -516,8 +620,14 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
         if (endpoint != null && !source.builtIn) {
             endpoints.edit().putString(source.name, nextEndpoint).apply()
         }
-        searchReqId++
+        searchSession.cancel()
         searchOnlineJob?.cancel()
+        searchOnlineJob = null
+        val prevGroup = activeSearchGroup
+        activeSearchGroup = null
+        if (prevGroup != null) {
+            scope.launch { ConcurrencyGate.outbound.cancelQueued(prevGroup) }
+        }
         online = online.copy(
             source = source,
             endpoint = nextEndpoint,
@@ -539,37 +649,44 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
 
     fun loadChart(chart: Chart) {
         if (!loaded) return
-        val cached = chartCache[chart]
         val id = ++chartReqId
         chartJob?.cancel()
         online = online.copy(
             chart = chart,
-            chartSongs = cached.orEmpty(),
-            chartBusy = cached.isNullOrEmpty(),
+            chartSongs = emptyList(),
+            chartBusy = true,
             chartMessage = "",
         )
         refresh()
-        if (!cached.isNullOrEmpty()) return
         chartJob = scope.launch {
             try {
-                val songs = withContext(Dispatchers.IO) {
-                    if (chart == Chart.Mix) {
-                        val results = listOf(Chart.Hot, Chart.Trending).map { section ->
-                            try {
+                val cached = chartCache.getIfFresh(chart)
+                if (!cached.isNullOrEmpty()) {
+                    if (id != chartReqId) return@launch
+                    online = online.copy(chartSongs = cached, chartBusy = false, chartMessage = "")
+                    refresh()
+                    return@launch
+                }
+                val songs = if (chart == Chart.Mix) {
+                    val results = listOf(Chart.Hot, Chart.Trending).map { section ->
+                        try {
+                            runNetworkIo(background = false, group = "chart") {
                                 client.chart(section)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                emptyList()
-                            }
+                            }.orEmpty()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            emptyList()
                         }
-                        mergeSearchResults(results)
-                    } else {
-                        client.chart(chart)
                     }
+                    mergeSearchResults(results)
+                } else {
+                    runNetworkIo(background = false, group = "chart") {
+                        client.chart(chart)
+                    }.orEmpty()
                 }
                 if (id != chartReqId) return@launch
-                if (songs.isNotEmpty()) chartCache[chart] = songs
+                if (songs.isNotEmpty()) chartCache.put(chart, songs)
                 online = online.copy(
                     chartSongs = songs,
                     chartMessage = if (songs.isEmpty()) "榜单加载失败，请重试" else "",
@@ -589,8 +706,14 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
     }
 
     fun updateOnlineQuery(query: String) {
-        searchReqId++
+        searchSession.cancel()
         searchOnlineJob?.cancel()
+        searchOnlineJob = null
+        val prevGroup = activeSearchGroup
+        activeSearchGroup = null
+        if (prevGroup != null) {
+            scope.launch { ConcurrencyGate.outbound.cancelQueued(prevGroup) }
+        }
         online = online.withQueryDraft(query)
         refresh()
     }
@@ -606,8 +729,14 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
         val source = online.source
         val query = (queryOverride ?: online.query).trim()
         if (query.isEmpty()) {
-            searchReqId++
+            searchSession.cancel()
             searchOnlineJob?.cancel()
+            searchOnlineJob = null
+            val prevGroup = activeSearchGroup
+            activeSearchGroup = null
+            if (prevGroup != null) {
+                scope.launch { ConcurrencyGate.outbound.cancelQueued(prevGroup) }
+            }
             online = online.withSearchRejected(
                 query = "",
                 searchedQuery = "",
@@ -618,8 +747,14 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
         }
         val extension = source.takeIf { !it.builtIn && validateExternalEndpoint(it, online.endpoint.trim()) }
         val updatedRecent = (listOf(query) + online.recentQueries.filterNot { it.equals(query, ignoreCase = true) }).take(10)
-        val id = ++searchReqId
+        val token = searchSession.begin(query)
+        val group = "search:$token"
+        val prevGroup = activeSearchGroup
+        activeSearchGroup = group
         searchOnlineJob?.cancel()
+        if (prevGroup != null) {
+            scope.launch { ConcurrencyGate.outbound.cancelQueued(prevGroup) }
+        }
         online = online.copy(
             query = query,
             searchedQuery = query,
@@ -633,24 +768,72 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
         searchOnlineJob = scope.launch {
             try {
                 val snapshot = catalog
-                val result = searchService.query(query, snapshot.library, missingTrackIds, extension)
-                if (id != searchReqId) return@launch
-                val songs = result.songs.filter { song ->
-                    val localId = song.libraryId ?: return@filter true
-                    localId !in missingTrackIds && catalog.locations[localId] != null &&
-                        catalog.locations[localId] == snapshot.locations[localId]
+                val cacheKey = "${query.lowercase()}|${extension?.name.orEmpty()}"
+                val cachedOnline = searchCache.getIfFresh(cacheKey)
+                if (cachedOnline != null) {
+                    val imported = snapshot.library.search(query).asSequence()
+                        .filterNot { it.id in missingTrackIds }.take(30)
+                        .map { OnlineSong(it.id.toString(), it.title, it.artist, MusicSource.Library) }
+                        .toList()
+                    val merged = mergeSearchResults(listOf(imported, cachedOnline), query).filter { song ->
+                        val localId = song.libraryId ?: return@filter true
+                        localId !in missingTrackIds && catalog.locations[localId] != null &&
+                            catalog.locations[localId] == snapshot.locations[localId]
+                    }
+                    if (!searchSession.isCurrent(token)) return@launch
+                    searchSession.finish(token)
+                    activeSearchGroup = null
+                    val message = if (!source.builtIn && extension == null) {
+                        "扩展服务地址无效，已使用默认搜索"
+                    } else if (merged.isEmpty()) "没有匹配的歌曲，试试其他关键词" else ""
+                    online = online.copy(searchSongs = merged, searchBusy = false, searchMessage = message)
+                    refresh()
+                    return@launch
                 }
-                val message = if (!source.builtIn && extension == null) {
-                    "扩展服务地址无效，已使用默认搜索"
-                } else result.message
-                online = online.copy(searchSongs = songs, searchMessage = message)
+
+                val result = searchService.queryProgressive(
+                    query = query,
+                    library = snapshot.library,
+                    missing = missingTrackIds,
+                    extension = extension,
+                    health = sourceHealth,
+                    gate = ConcurrencyGate.outbound,
+                    requestGroup = group,
+                ) { progress ->
+                    withContext(Dispatchers.Main.immediate) {
+                        if (!searchSession.isCurrent(token)) return@withContext
+                        val filtered = progress.songs.filter { song ->
+                            val localId = song.libraryId ?: return@filter true
+                            localId !in missingTrackIds && catalog.locations[localId] != null &&
+                                catalog.locations[localId] == snapshot.locations[localId]
+                        }
+                        val message = if (!progress.isComplete) {
+                            ""
+                        } else if (!source.builtIn && extension == null) {
+                            "扩展服务地址无效，已使用默认搜索"
+                        } else progress.message
+                        online = online.copy(
+                            searchSongs = filtered,
+                            searchBusy = !progress.isComplete,
+                            searchMessage = message,
+                        )
+                        refresh()
+                    }
+                }
+                if (!searchSession.isCurrent(token)) return@launch
+                val onlineOnly = result.songs.filter { it.libraryId == null }
+                if (result.message.isEmpty() && onlineOnly.isNotEmpty()) {
+                    searchCache.put(cacheKey, onlineOnly)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                if (id != searchReqId) return@launch
+                if (!searchSession.isCurrent(token)) return@launch
                 online = online.copy(searchMessage = "搜索失败，请检查网络或服务地址")
             } finally {
-                if (id == searchReqId) {
+                if (searchSession.isCurrent(token)) {
+                    searchSession.finish(token)
+                    activeSearchGroup = null
                     online = online.copy(searchBusy = false)
                     refresh()
                 }
@@ -668,7 +851,9 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
                 thumbnailSlots.withPermit {
                     thumbnails.get(key)?.let { return@withPermit it }
                     val image = try {
-                        client.cover(song, thumbnail = true)
+                        runNetworkIo(background = true, group = "thumbs") {
+                            client.cover(song, thumbnail = true)
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -741,9 +926,11 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
             try {
                 val results = coroutineScope {
                     targets.map { target ->
-                        async(Dispatchers.IO) {
+                        async {
                             try {
-                                client.search(target, song.title)
+                                runNetworkIo(background = false, group = "alt:$id") {
+                                    client.search(target, song.title)
+                                }
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Exception) {
@@ -792,7 +979,7 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
     }
 
     private fun fallbackSourcesFor(source: MusicSource): List<MusicSource> =
-        SearchService.builtInProviders.filterNot { it == source }
+        sourceHealth.sortSources(SearchService.builtInProviders.filterNot { it == source })
 
     fun playOnlineQueue(songs: List<OnlineSong>, startIndex: Int, openExternal: (Uri) -> Unit) {
         if (!loaded || songs.isEmpty() || startIndex !in songs.indices) return
@@ -1168,6 +1355,7 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
         ticker?.cancel()
         fallbackJob?.cancel()
         metadataJob?.cancel()
+        cancelPrefetch()
         val wasStreaming = streams.isNotEmpty()
         replaceLocal(emptyList())
         queueEntries = emptyList()
@@ -1365,14 +1553,35 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
             onlineTrack = Track(-1L, song.title, song.artist, "在线歌曲")
             metadataJob = scope.launch {
                 launch {
-                    val lyrics = withContext(Dispatchers.IO) { runCatching { client.lyrics(song) }.getOrDefault("") }
+                    val lyrics = try {
+                        lyricsCache.getOrLoad(
+                            key = song.key,
+                            shouldCache = { it.isNotBlank() },
+                        ) {
+                            runNetworkIo(background = false, group = "meta:$entryId") {
+                                client.lyrics(song)
+                            }.orEmpty()
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        ""
+                    }
                     if (playback.token == origin && player.currentMediaItem?.mediaId == entryId) {
                         onlineTrack = onlineTrack?.copy(lyrics = lyrics)
                         refresh()
                     }
                 }
                 launch {
-                    val bitmap = withContext(Dispatchers.IO) { runCatching { client.cover(song) }.getOrNull() }
+                    val bitmap = try {
+                        runNetworkIo(background = false, group = "meta:$entryId") {
+                            client.cover(song)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
                     if (playback.token == origin && player.currentMediaItem?.mediaId == entryId) {
                         cover = bitmap
                         refresh()
@@ -1390,6 +1599,9 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
                     }
                 }
             }
+            scheduleNextPrefetch(entryId, origin)
+        } else {
+            cancelPrefetch()
         }
         ticker?.cancel()
         ticker = scope.launch {
@@ -1472,6 +1684,7 @@ internal class PlaybackEngine private constructor(private val appContext: Contex
         player.playWhenReady && player.mediaItemCount > 0 && player.playbackState != Player.STATE_ENDED
 
     companion object {
+        private const val PREFETCH_GROUP = "prefetch"
         private val lock = Any()
         @Volatile private var instance: PlaybackEngine? = null
 

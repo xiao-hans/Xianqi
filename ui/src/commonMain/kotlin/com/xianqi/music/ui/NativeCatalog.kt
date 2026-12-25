@@ -6,8 +6,14 @@ import com.xianqi.music.library.Track
 import com.xianqi.music.lyrics.LrcParser
 import com.xianqi.music.lyrics.LyricMatcher
 import com.xianqi.music.lyrics.ParsedLyrics
+import com.xianqi.music.net.ConcurrencyGate
+import com.xianqi.music.net.SourceHealthRegistry
+import com.xianqi.music.net.SourceHealthRules
+import com.xianqi.music.net.TtlMemoryCache
 import com.xianqi.music.search.SearchService
+import com.xianqi.music.search.SearchSession
 import com.xianqi.music.search.hasLatinLetters
+import com.xianqi.music.search.mergeSearchResults
 import kotlinx.coroutines.*
 
 internal val LocalNativeCatalog = staticCompositionLocalOf<NativeCatalog?> { null }
@@ -17,16 +23,41 @@ internal class NativeCatalog(
     private val send: (String, String, String) -> Unit,
     private val preferProgressiveAudio: Boolean = false,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val gate: ConcurrencyGate = ConcurrencyGate.outbound,
+    private val prefetchDelayMs: Long = 350L,
 ) : SearchActions {
+    private class StreamUnavailableException : Exception("Stream unavailable")
+
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private var serial = 0L
     private val pending = mutableMapOf<String, CompletableDeferred<String>>()
     private var searchJob: Job? = null
     private var resolveJob: Job? = null
     private var lyricsJob: Job? = null
-    private var generation = 0L
+    private var prefetchJob: Job? = null
+    private var prefetchActive = false
+    private val searchSession = SearchSession()
+    private val sourceHealth = SourceHealthRegistry()
+    private val searchCache = TtlMemoryCache<String, List<OnlineSong>>(
+        maxEntries = 32,
+        ttlMs = 180_000L,
+        loaderDispatcher = mainDispatcher,
+    )
+    private val streamCache = TtlMemoryCache<String, NativeStreamSpec>(
+        maxEntries = 48,
+        ttlMs = 240_000L,
+        loaderDispatcher = mainDispatcher,
+    )
+    private val lyricsCache = TtlMemoryCache<String, String>(
+        maxEntries = 64,
+        ttlMs = 1_800_000L,
+        loaderDispatcher = mainDispatcher,
+    )
+    private var activeSearchGroup: String? = null
     private var playbackTicket = ""
     private var bilibiliBuvid3: String? = null
+    private var bilibiliBuvid3Flight: CompletableDeferred<String>? = null
 
     var online by mutableStateOf(OnlineState())
         private set
@@ -80,32 +111,87 @@ internal class NativeCatalog(
         lyricsExpanded = false
     }
 
-    private suspend fun fetchHost(spec: HttpFetchSpec): String = withContext(mainDispatcher) {
-        val ticket = (++serial).toString()
-        val reply = CompletableDeferred<String>()
-        pending[ticket] = reply
-        try {
-            send("fetch", ticket, encodeFetchSpec(spec))
-            withTimeoutOrNull(15_000) { reply.await() } ?: error("Fetch timeout")
-        } finally {
-            pending.remove(ticket)
+    private fun cancelPrefetch() {
+        val wasActive = prefetchActive || prefetchJob != null
+        prefetchJob?.cancel()
+        prefetchJob = null
+        prefetchActive = false
+        if (wasActive) {
+            scope.launch { gate.cancelQueued(PREFETCH_GROUP) }
         }
     }
 
-    private suspend fun bilibiliHeaders(): Map<String, String> = withContext(mainDispatcher) {
+    private suspend fun fetchHost(
+        spec: HttpFetchSpec,
+        background: Boolean = false,
+        group: String? = null,
+    ): String {
+        val body = gate.run(background = background, group = group) {
+            withContext(mainDispatcher) {
+                val ticket = (++serial).toString()
+                val reply = CompletableDeferred<String>()
+                pending[ticket] = reply
+                try {
+                    send("fetch", ticket, encodeFetchSpec(spec))
+                    val result = withTimeoutOrNull(15_000) { reply.await() }
+                    if (result == null) {
+                        send("cancelFetch", ticket, "")
+                        error("Fetch timeout")
+                    }
+                    result
+                } catch (e: CancellationException) {
+                    send("cancelFetch", ticket, "")
+                    throw e
+                } finally {
+                    pending.remove(ticket)
+                }
+            }
+        }
+        return body ?: throw CancellationException("Request dropped from queue")
+    }
+
+    private suspend fun bilibiliHeaders(
+        background: Boolean = false,
+        group: String? = null,
+    ): Map<String, String> = withContext(mainDispatcher) {
         val cached = bilibiliBuvid3
         val buvid3 = if (cached != null) {
             cached
         } else {
-            val raw = runCatching {
-                fetchHost(
-                    HttpFetchSpec(
-                        url = BILIBILI_SPI_URL,
-                        headers = mapOf("User-Agent" to ONLINE_USER_AGENT),
-                    ),
-                )
-            }.getOrDefault("")
-            parseBilibiliBuvid3(raw).also { if (it.isNotEmpty()) bilibiliBuvid3 = it }
+            val existing = bilibiliBuvid3Flight
+            if (existing != null) {
+                runCatching { existing.await() }.getOrDefault("")
+            } else {
+                val flight = CompletableDeferred<String>()
+                bilibiliBuvid3Flight = flight
+                try {
+                    val raw = try {
+                        fetchHost(
+                            HttpFetchSpec(
+                                url = BILIBILI_SPI_URL,
+                                headers = mapOf("User-Agent" to ONLINE_USER_AGENT),
+                            ),
+                            background = background,
+                            group = group,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    val parsed = parseBilibiliBuvid3(raw)
+                    if (parsed.isNotEmpty()) bilibiliBuvid3 = parsed
+                    flight.complete(parsed)
+                    parsed
+                } catch (e: CancellationException) {
+                    flight.completeExceptionally(e)
+                    throw e
+                } finally {
+                    if (bilibiliBuvid3Flight === flight) {
+                        bilibiliBuvid3Flight = null
+                    }
+                }
+            }
         }
         buildMap {
             put("Referer", BILIBILI_REFERER)
@@ -114,15 +200,20 @@ internal class NativeCatalog(
         }
     }
 
-    private val service = SearchService { source, query ->
+    private val service = SearchService(workDispatcher = workDispatcher) { source, query ->
         if ((source == MusicSource.JioSaavn || source == MusicSource.CcMixter) && !query.hasLatinLetters()) {
             return@SearchService emptyList()
         }
+        val group = activeSearchGroup
         val headers = when (source) {
-            MusicSource.Bilibili -> bilibiliHeaders()
+            MusicSource.Bilibili -> bilibiliHeaders(background = false, group = group)
             else -> mapOf("User-Agent" to ONLINE_USER_AGENT)
         }
-        val response = fetchHost(HttpFetchSpec(url = directoryRequest(source, query), headers = headers))
+        val response = fetchHost(
+            HttpFetchSpec(url = directoryRequest(source, query), headers = headers),
+            background = false,
+            group = group,
+        )
         if (response.isBlank()) error("Empty response")
         directoryRows(source, response)
     }
@@ -142,13 +233,19 @@ internal class NativeCatalog(
             }
             "pickerError" -> pickerError = true
             "state" -> if (playbackTicket == ticket && ticket.isNotEmpty()) {
-                playback = when (value) {
+                val nextState = when (value) {
                     "playing" -> Playback.Playing
                     "paused" -> Playback.Paused
                     "ended" -> Playback.Ended
                     else -> Playback.Failed
                 }
-                if (playback == Playback.Ended || playback == Playback.Failed) playbackTicket = ""
+                playback = nextState
+                if (nextState == Playback.Failed) {
+                    selectedSong?.let { failedSong ->
+                        scope.launch { streamCache.invalidate(failedSong.key) }
+                    }
+                }
+                if (nextState == Playback.Ended || nextState == Playback.Failed) playbackTicket = ""
             }
             "position" -> if (playbackTicket == ticket && ticket.isNotEmpty()) {
                 value.toLongOrNull()?.let { positionMs = it.coerceAtLeast(0L) }
@@ -176,6 +273,7 @@ internal class NativeCatalog(
         }
         resolveJob?.cancel()
         resolveJob = null
+        cancelPrefetch()
         clearLyricsState()
         playbackTicket = (++serial).toString()
         selectedSong = null
@@ -200,6 +298,7 @@ internal class NativeCatalog(
             }
         }
         resolveJob?.cancel()
+        cancelPrefetch()
         clearLyricsState()
         val ticket = (++serial).toString()
         playbackTicket = ticket
@@ -208,7 +307,7 @@ internal class NativeCatalog(
         playback = Playback.Loading
         resolveJob = scope.launch {
             val resolved = try {
-                resolveStream(song)
+                resolveStreamCached(song, background = false, group = "play:$ticket")
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -217,6 +316,7 @@ internal class NativeCatalog(
             if (playbackTicket != ticket) return@launch
             if (resolved != null && isSafePublicHttpsUrl(resolved.url)) {
                 send("playUrl", ticket, encodePlayUrlSpec(resolved))
+                scheduleNextPrefetch(song, ticket)
             } else {
                 playback = Playback.Failed
                 playbackTicket = ""
@@ -224,7 +324,7 @@ internal class NativeCatalog(
         }
         lyricsJob = scope.launch {
             val raw = try {
-                resolveLyrics(song)
+                resolveLyricsCached(song, group = "lyrics:$ticket")
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -236,15 +336,52 @@ internal class NativeCatalog(
         }
     }
 
-    private suspend fun resolveLyrics(song: OnlineSong): String {
+    private fun scheduleNextPrefetch(currentSong: OnlineSong, ticket: String) {
+        val list = online.searchSongs
+        val idx = list.indexOfFirst { it.key == currentSong.key }
+        if (idx < 0) return
+        val nextSong = list.drop(idx + 1).firstOrNull {
+            it.libraryId == null && it.source != MusicSource.Youtube
+        } ?: return
+        prefetchJob?.cancel()
+        prefetchActive = true
+        prefetchJob = scope.launch {
+            if (prefetchDelayMs > 0L) delay(prefetchDelayMs)
+            if (playbackTicket != ticket) return@launch
+            try {
+                resolveStreamCached(nextSong, background = true, group = PREFETCH_GROUP)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Silent background prefetch failures never surface to UI.
+            } finally {
+                if (playbackTicket == ticket) prefetchActive = false
+            }
+        }
+    }
+
+    private suspend fun resolveLyricsCached(song: OnlineSong, group: String?): String =
+        lyricsCache.getOrLoad(
+            key = song.key,
+            shouldCache = { it.isNotBlank() },
+        ) {
+            resolveLyrics(song, group)
+        }
+
+    private suspend fun resolveLyrics(song: OnlineSong, group: String?): String {
         val headers = mapOf("User-Agent" to ONLINE_USER_AGENT)
         if (song.source == MusicSource.Cloud) {
-            return parseNeteaseLyrics(fetchHost(HttpFetchSpec(neteaseLyricUrl(song.id), headers)))
+            return parseNeteaseLyrics(fetchHost(HttpFetchSpec(neteaseLyricUrl(song.id), headers), group = group))
         }
         val query = LyricMatcher.extractLookupQuery(song) ?: return ""
         suspend fun lookup(q: com.xianqi.music.lyrics.LyricQuery): List<com.xianqi.music.lyrics.LyricCandidate> {
-            val body = runCatching { fetchHost(HttpFetchSpec(neteaseLyricSearchUrl(q.searchQuery), headers)) }
-                .getOrDefault("")
+            val body = try {
+                fetchHost(HttpFetchSpec(neteaseLyricSearchUrl(q.searchQuery), headers), group = group)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ""
+            }
             return LyricMatcher.rankCandidates(q, parseNeteaseLyricCandidates(body))
         }
         var ranked = lookup(query)
@@ -253,16 +390,44 @@ internal class NativeCatalog(
         }
         var plainFallback = ""
         for (candidate in ranked) {
-            val raw = runCatching {
-                parseNeteaseLyrics(fetchHost(HttpFetchSpec(neteaseLyricUrl(candidate.id), headers)))
-            }.getOrDefault("")
+            val raw = try {
+                parseNeteaseLyrics(fetchHost(HttpFetchSpec(neteaseLyricUrl(candidate.id), headers), group = group))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ""
+            }
             if (LyricMatcher.isUsableSyncedLyrics(raw)) return raw
             if (plainFallback.isEmpty() && raw.isNotBlank()) plainFallback = raw
         }
         return plainFallback
     }
 
-    private suspend fun resolveStream(song: OnlineSong): NativeStreamSpec? {
+    private suspend fun resolveStreamCached(
+        song: OnlineSong,
+        background: Boolean,
+        group: String?,
+    ): NativeStreamSpec? {
+        return try {
+            streamCache.getOrLoad(song.key) {
+                val resolved = resolveStream(song, background, group)
+                    ?: throw StreamUnavailableException()
+                sourceHealth.record(song.source, SourceHealthRules.Outcome.Ok)
+                resolved
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            sourceHealth.record(song.source, SourceHealthRules.Outcome.Failed)
+            null
+        }
+    }
+
+    private suspend fun resolveStream(
+        song: OnlineSong,
+        background: Boolean,
+        group: String?,
+    ): NativeStreamSpec? {
         return when (song.source) {
             MusicSource.Cloud -> {
                 val id = song.id.toLongOrNull() ?: return null
@@ -272,6 +437,8 @@ internal class NativeCatalog(
                         headers = mapOf("User-Agent" to ONLINE_USER_AGENT),
                         mode = "resolve_redirect",
                     ),
+                    background = background,
+                    group = group,
                 ).trim()
                 finalUrl.takeIf { it.isNotEmpty() && isSafePublicHttpsUrl(it) }?.let(::NativeStreamSpec)
             }
@@ -281,20 +448,30 @@ internal class NativeCatalog(
                         url = kuwoResolveUrl(song.id),
                         headers = mapOf("User-Agent" to ONLINE_USER_AGENT),
                     ),
+                    background = background,
+                    group = group,
                 )
                 parseKuwoStreamUrl(body)?.let(::NativeStreamSpec)
             }
             MusicSource.Bilibili -> {
-                val headers = bilibiliHeaders()
-                val pagelistBody = fetchHost(HttpFetchSpec(bilibiliPagelistUrl(song.id), headers = headers))
+                val headers = bilibiliHeaders(background = background, group = group)
+                val pagelistBody = fetchHost(
+                    HttpFetchSpec(bilibiliPagelistUrl(song.id), headers = headers),
+                    background = background,
+                    group = group,
+                )
                 val cid = parseBilibiliCid(pagelistBody) ?: return null
                 val playBody = fetchHost(
                     HttpFetchSpec(bilibiliPlayUrl(song.id, cid, preferProgressiveAudio), headers = headers),
+                    background = background,
+                    group = group,
                 )
                 var streamUrl = parseBilibiliStreamUrl(playBody, preferProgressiveAudio)
                 if (streamUrl == null && !preferProgressiveAudio) {
                     val fallbackBody = fetchHost(
                         HttpFetchSpec(bilibiliPlayUrl(song.id, cid, progressiveOnly = true), headers = headers),
+                        background = background,
+                        group = group,
                     )
                     streamUrl = parseBilibiliStreamUrl(fallbackBody, progressiveOnly = true)
                 }
@@ -312,6 +489,8 @@ internal class NativeCatalog(
                         url = jioSaavnDetailUrl(song.id),
                         headers = mapOf("User-Agent" to ONLINE_USER_AGENT),
                     ),
+                    background = background,
+                    group = group,
                 )
                 parseJioSaavnStreamUrl(song.id, body)?.let(::NativeStreamSpec)
             }
@@ -325,8 +504,14 @@ internal class NativeCatalog(
     }
 
     override fun updateOnlineQuery(query: String) {
-        generation++
+        searchSession.cancel()
         searchJob?.cancel()
+        searchJob = null
+        val prevGroup = activeSearchGroup
+        activeSearchGroup = null
+        if (prevGroup != null) {
+            scope.launch { gate.cancelQueued(prevGroup) }
+        }
         online = online.withQueryDraft(query)
     }
 
@@ -336,20 +521,69 @@ internal class NativeCatalog(
         val query = (queryOverride ?: online.query).trim()
         updateOnlineQuery(query)
         if (query.isEmpty()) return
-        val request = generation
+        val token = searchSession.begin(query)
+        val group = "search:$token"
+        activeSearchGroup = group
         online = online.copy(
             searchedQuery = query,
             searchBusy = true,
             recentQueries = (listOf(query) + online.recentQueries.filterNot { it == query }).take(10),
         )
         searchJob = scope.launch {
-            val result = service.query(query, library, emptySet(), null)
-            if (generation == request) online = online.copy(
-                searchBusy = false,
-                searchSongs = result.songs,
-                searchMessage = result.message,
-            )
+            val cacheKey = query.lowercase()
+            val cachedOnline = searchCache.getIfFresh(cacheKey)
+            if (cachedOnline != null) {
+                val imported = library.search(query).take(30)
+                    .map { OnlineSong(it.id.toString(), it.title, it.artist, MusicSource.Library) }
+                val merged = mergeSearchResults(listOf(imported, cachedOnline), query)
+                if (searchSession.isCurrent(token)) {
+                    searchSession.finish(token)
+                    activeSearchGroup = null
+                    online = online.copy(
+                        searchBusy = false,
+                        searchSongs = merged,
+                        searchMessage = if (merged.isEmpty()) "没有匹配的歌曲，试试其他关键词" else "",
+                    )
+                }
+                return@launch
+            }
+            val result = service.queryProgressive(
+                query = query,
+                library = library,
+                missing = emptySet(),
+                extension = null,
+                health = sourceHealth,
+                gate = gate,
+                requestGroup = group,
+            ) { progress ->
+                withContext(mainDispatcher) {
+                    if (searchSession.isCurrent(token)) {
+                        online = online.copy(
+                            searchSongs = progress.songs,
+                            searchBusy = !progress.isComplete,
+                            searchMessage = if (progress.isComplete) progress.message else "",
+                        )
+                    }
+                }
+            }
+            if (searchSession.isCurrent(token)) {
+                searchSession.finish(token)
+                activeSearchGroup = null
+                val onlineOnly = result.songs.filter { it.libraryId == null }
+                if (result.message.isEmpty() && onlineOnly.isNotEmpty()) {
+                    searchCache.put(cacheKey, onlineOnly)
+                }
+                online = online.copy(
+                    searchBusy = false,
+                    searchSongs = result.songs,
+                    searchMessage = result.message,
+                )
+            }
         }
+    }
+
+    companion object {
+        private const val PREFETCH_GROUP = "prefetch"
     }
 }
 

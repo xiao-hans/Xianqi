@@ -16,6 +16,7 @@
 - 播放体验：队列、随机和循环、LRC 歌词、后台媒体会话、定时关闭。
 - 个性化：倍速、均衡器、低音增强、主题强调色和深浅外观。
 - 持久化：恢复上次队列和位置，保留曲库、进度及设置。
+- 在线检索与播放加速：搜索按批次渐进呈现并防止首屏跳动；并发闸门（总上限 12、前台保留 4）与源健康度排序；取消请求时断连并复用连接会话；内存 TTL 缓存与下一首预解析；Android 128MB 流式磁盘缓存。
 
 ## 快速开始
 
@@ -47,7 +48,7 @@ python tools/samples.py
 
 ### HarmonyOS 与 iOS
 
-- **HarmonyOS ARM64 与 iOS ARM64**：当前仅包含共享 UI 入口与平台宿主壳工程，原生播放引擎、系统媒体会话、文件选择与本地持久化尚未接入。
+- **HarmonyOS ARM64 与 iOS ARM64**：已接入共享 UI 入口与平台宿主，包含系统音频文件选择、进程内单例原生播放引擎（`AVPlayer` / `createAVPlayer`）、在线目录检索与 HTTP 流式播放（含请求取消与连接复用）；系统媒体会话与本地 SQLite 持久化尚未接入。
 
 ## 构建与安装
 
@@ -103,12 +104,12 @@ xcodebuild -project iosApp/Xianqi.xcodeproj -scheme Xianqi -configuration Debug 
 
 | 路径 | 职责与边界 |
 | --- | --- |
-| [shared/](shared/) | 平台无关的曲库模型（`Track`、`Library`、`LibraryEdit`）、LRC 歌词解析（`LrcParser`）、播放模式与音效设置（`AppSettings`、`EqPreset`、`SleepTimerState`）、首方目录校验器（`CatalogValidator`）、队列与状态归约器（`PlaybackState`）及 JVM 测试。 |
+| [shared/](shared/) | 平台无关的曲库模型（`Track`、`Library`、`LibraryEdit`）、LRC 歌词解析（`LrcParser`）、播放模式与音效设置（`AppSettings`、`EqPreset`、`SleepTimerState`）、首方目录校验器（`CatalogValidator`）、队列与状态归约器（`PlaybackState`）、渐进搜索与 `net/` 并发闸门/源健康度/TTL 缓存及 JVM 测试。 |
 | [backdrop/](backdrop/) | 本地 KMP 液态玻璃光学引擎模块，在 Android（AGSL）与 iOS/HarmonyOS（Skiko SkSL）共享 `drawBackdrop`、`layerBackdrop`、`lens`、`blur`、`vibrancy`、`Highlight`、`Shadow` API。 |
 | [ui/](ui/) | Compose Multiplatform 共享页面、主题与 `glass/` 液态玻璃组件库，以及 iOS / HarmonyOS 宿主桥接入口；仅展示状态并发出用户意图，不直接访问数据库或播放器。 |
-| [app/](app/) | Android 应用宿主（`0.4.0`），通过 Media3 `PlaybackService` 持有单个播放器，负责 SAF 授权、目录扫描、系统音效、`QueueStore`（SQLite v4）及仪器测试。 |
-| [harmony/](harmony/) | HarmonyOS ArkTS 与 C++ 原生桥接壳工程（`0.1.0`）。 |
-| [iosApp/](iosApp/) | iOS SwiftUI 与 Xcode 壳工程（`0.1.0`）。 |
+| [app/](app/) | Android 应用宿主（`0.4.0`），通过 Media3 `PlaybackService` 持有单个播放器，负责 SAF 授权、目录扫描、系统音效、`QueueStore`（SQLite v4）、`HttpTransport`、`MediaAudioCache` 及仪器测试。 |
+| [harmony/](harmony/) | HarmonyOS ArkTS 与 C++ 原生桥接工程（`0.1.0`），含单例 `AVPlayer` 与 RCP 会话复用。 |
+| [iosApp/](iosApp/) | iOS SwiftUI 与 Xcode 宿主工程（`0.1.0`），含单例 `AVPlayer` 与流式资源加载器。 |
 | [catalog/v1/schema.json](catalog/v1/schema.json) | 首方音乐目录 v1 的 JSON Schema 契约。 |
 | [tools/](tools/) | 本地回归音频生成脚本 [samples.py](tools/samples.py) 与 HarmonyOS HAP 打包脚本 [build-hap.ps1](tools/build-hap.ps1)。 |
 
@@ -116,10 +117,10 @@ xcodebuild -project iosApp/Xianqi.xcodeproj -scheme Xianqi -configuration Debug 
 
 | 平台 | 已验证 | 待验证 |
 | --- | --- | --- |
-| Android（`0.4.0`，API 31–36） | JVM/UI 单元测试（`shared` 15 项、`ui` 6 项）、Android Lint（0 问题）、Debug APK 与仪器测试构建，以及模拟器下的导入、搜索、收藏、歌单、歌词、音效、主题与强停恢复。 | 真机出声与首声耗时、真机/耳机音效听感、音频焦点与中断（来电/拔耳机/蓝牙）、锁屏长播。 |
+| Android（`0.4.0`，API 31–36） | JVM/UI 单元测试（`shared` 38 项、`ui` 29 项）、Android Lint（0 问题）、Debug APK 与仪器测试构建（含 `NetworkAccelerationTest` 3 项，其中 2 项需 `-e livePlayback true`），以及模拟器下的导入、搜索、收藏、歌单、歌词、音效、主题与强停恢复。 | 真机出声与首声耗时、真机/耳机音效听感、音频焦点与中断（来电/拔耳机/蓝牙）、锁屏长播。 |
 | HarmonyOS ARM64（`0.1.0`） | 编译 `libxianqiui.so` 并打包未签名调试 HAP。 | 签名安装、渲染、文件访问、原生播放与后台任务。 |
 | iOS ARM64（`0.1.0`，iOS 16.0+） | 在 Windows 上编译设备与模拟器 KLIB。 | macOS 链接框架、Xcode 编译安装、原生播放与后台能力。 |
-| 在线目录 | `catalog/v1/schema.json` 与 `CatalogValidator` 已就绪；在线源默认关闭。 | 音源授权审核通过后的在线播放接入。 |
+| 在线目录 | `catalog/v1/schema.json` 与 `CatalogValidator` 已就绪；已接入用户指定的在线检索与流式播放，含渐进搜索、并发闸门、源健康度、缓存与取消断连。 | 音源授权审核与版权范围确认。 |
 
 ## License 与第三方许可
 

@@ -1,5 +1,6 @@
 package com.xianqi.music.ui
 
+import com.xianqi.music.net.ConcurrencyGate
 import com.xianqi.music.search.SearchService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
@@ -156,6 +157,7 @@ class NativeCatalogTest {
         val host = NativeCatalog(
             send = { command, key, value -> commands.add(Triple(command, key, value)) },
             mainDispatcher = Dispatchers.Unconfined,
+            gate = ConcurrencyGate(limit = 12, reservedForForeground = 4),
         )
         val songA = OnlineSong("123", "A", "Artist", MusicSource.Kuwo)
         val songB = OnlineSong("abc123", "B", "Artist", MusicSource.Audius)
@@ -203,6 +205,7 @@ class NativeCatalogTest {
         val host = NativeCatalog(
             send = { command, key, value -> commands.add(Triple(command, key, value)) },
             mainDispatcher = Dispatchers.Unconfined,
+            gate = ConcurrencyGate(limit = 12, reservedForForeground = 4),
         )
         val cloudSong = OnlineSong("36990266", "Faded", "Alan Walker", MusicSource.Cloud)
         host.playSong(cloudSong)
@@ -225,5 +228,105 @@ class NativeCatalogTest {
         assertEquals("", host.currentLyricLine)
         host.receive("position", playbackTicket, "9000")
         assertEquals(0L, host.positionMs)
+    }
+
+    @Test fun progressiveSearchCachesResultsCancelsStaleFetchesAndPrefetchesNextSong() {
+        val commands = mutableListOf<Triple<String, String, String>>()
+        val host = NativeCatalog(
+            send = { command, key, value -> commands.add(Triple(command, key, value)) },
+            mainDispatcher = Dispatchers.Unconfined,
+            workDispatcher = Dispatchers.Unconfined,
+            gate = ConcurrencyGate(limit = 12, reservedForForeground = 4),
+            prefetchDelayMs = 0L,
+        )
+
+        host.searchOnline("piano")
+        val firstBatch = commands.filter { it.first == "fetch" }
+        assertTrue(firstBatch.isNotEmpty())
+        val cloudSearch = firstBatch.first { "music.163.com" in it.third }
+        val kuwoSearch = firstBatch.first { "search.kuwo.cn" in it.third }
+        val biliSpi = firstBatch.first { "finger/spi" in it.third }
+        val audiusSearch = firstBatch.first { "api.audius.co" in it.third }
+        val saavnSearch = firstBatch.first { "jiosaavn.com" in it.third }
+        val ccSearch = firstBatch.firstOrNull { "ccmixter.org" in it.third }
+            ?: error("Missing ccmixter fetch in: ${firstBatch.map { it.third }}")
+
+        // Fast Cloud & Kuwo return first -> progressive UI already shows songs while searchBusy stays true!
+        host.receive(
+            "fetch",
+            cloudSearch.second,
+            """{"result":{"songs":[{"id":101,"name":"Piano A","fee":0,"artists":[{"name":"One"}]}]}}""",
+        )
+        assertTrue(host.online.searchBusy)
+        assertEquals(listOf("Cloud:101"), host.online.searchSongs.map { it.key })
+
+        host.receive(
+            "fetch",
+            kuwoSearch.second,
+            """{"abslist":[{"MUSICRID":"MUSIC_202","SONGNAME":"Piano B","ARTIST":"Two","payInfo":{"paytype":0}}]}""",
+        )
+        assertTrue(host.online.searchBusy)
+        assertEquals(2, host.online.searchSongs.size)
+
+        // Complete Bilibili SPI -> triggers Bilibili search request, then complete remaining providers.
+        host.receive("fetch", biliSpi.second, """{"data":{"b_3":"TESTBUVID"}}""")
+        val biliSearch = commands.last { it.first == "fetch" && "web-interface/search/type" in it.third }
+        host.receive("fetch", biliSearch.second, """{"data":{"result":[]}}""")
+        host.receive("fetch", audiusSearch.second, """{"data":[]}""")
+        host.receive("fetch", saavnSearch.second, """{"results":[]}""")
+        host.receive("fetch", ccSearch.second, """[]""")
+        assertTrue(!host.online.searchBusy)
+        assertEquals("", host.online.searchMessage)
+
+        // Repeating the same query hits searchCache with ZERO new fetch commands!
+        val fetchCountBeforeCacheHit = commands.count { it.first == "fetch" }
+        host.searchOnline("piano")
+        assertEquals(fetchCountBeforeCacheHit, commands.count { it.first == "fetch" })
+        assertEquals(2, host.online.searchSongs.size)
+
+        // Play first song (Cloud:101) -> after resolve completes, silently prefetches Kuwo:202!
+        val songA = host.online.searchSongs.first { it.key == "Cloud:101" }
+        val songB = host.online.searchSongs.first { it.key == "Kuwo:202" }
+        host.playSong(songA)
+        val cloudResolve = commands.last { it.first == "fetch" && "outer/url" in it.third }
+        host.receive("fetch", cloudResolve.second, "https://m701.music.126.net/a.mp3")
+
+        val prefetchKuwo = commands.last { it.first == "fetch" && "antiserver.kuwo.cn" in it.third }
+        host.receive("fetch", prefetchKuwo.second, """{"code":200,"url":"https://kw-bj.kuwo.cn/b.mp3"}""")
+
+        // Playing Kuwo:202 hits warmed streamCache with ZERO new Kuwo resolve fetch!
+        val kuwoResolveCountBefore = commands.count { it.first == "fetch" && "antiserver.kuwo.cn" in it.third }
+        host.playSong(songB)
+        assertEquals(
+            kuwoResolveCountBefore,
+            commands.count { it.first == "fetch" && "antiserver.kuwo.cn" in it.third },
+        )
+        val playB = commands.last { it.first == "playUrl" }
+        assertTrue("kw-bj.kuwo.cn/b.mp3" in playB.third)
+
+        // Playback failure invalidates streamCache so retrying resolves fresh!
+        host.receive("state", playB.second, "failed")
+        host.playSong(songB)
+        assertEquals(
+            kuwoResolveCountBefore + 1,
+            commands.count { it.first == "fetch" && "antiserver.kuwo.cn" in it.third },
+        )
+    }
+
+    @Test fun supersedingSearchEmitsCancelFetchForPreviousInFlightRequests() {
+        val commands = mutableListOf<Triple<String, String, String>>()
+        val host = NativeCatalog(
+            send = { command, key, value -> commands.add(Triple(command, key, value)) },
+            mainDispatcher = Dispatchers.Unconfined,
+            workDispatcher = Dispatchers.Unconfined,
+            gate = ConcurrencyGate(limit = 12, reservedForForeground = 4),
+        )
+        host.searchOnline("alpha")
+        val oldTickets = commands.filter { it.first == "fetch" }.map { it.second }.toSet()
+        assertTrue(oldTickets.isNotEmpty())
+
+        host.updateOnlineQuery("beta")
+        val cancelledTickets = commands.filter { it.first == "cancelFetch" }.map { it.second }.toSet()
+        assertTrue(cancelledTickets.containsAll(oldTickets))
     }
 }

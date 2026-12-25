@@ -127,17 +127,14 @@ private final class XianqiNoRedirectDelegate: NSObject, URLSessionTaskDelegate {
     }
 }
 
-/// App-Store-safe custom resource loader injecting Referer/User-Agent without private AVFoundation keys.
-private final class XianqiStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDataDelegate {
-    private let headers: [String: String]
+/// Shared pooled URLSession routing streaming audio byte-range tasks to active loaders.
+private final class XianqiStreamSessionHub: NSObject, URLSessionDataDelegate {
     private let queue: DispatchQueue
     private let operationQueue: OperationQueue
     private var session: URLSession?
-    private var tasks: [Int: AVAssetResourceLoadingRequest] = [:]
-    private var cancelled = false
+    private var owners: [Int: XianqiStreamResourceLoader] = [:]
 
-    init(headers: [String: String], queue: DispatchQueue) {
-        self.headers = headers
+    init(queue: DispatchQueue) {
         self.queue = queue
         let opQueue = OperationQueue()
         opQueue.maxConcurrentOperationCount = 1
@@ -146,21 +143,83 @@ private final class XianqiStreamResourceLoader: NSObject, AVAssetResourceLoaderD
         super.init()
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
+        config.httpMaximumConnectionsPerHost = 6
+        config.httpShouldUsePipelining = false
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 15
         self.session = URLSession(configuration: config, delegate: self, delegateQueue: opQueue)
+    }
+
+    func startTask(for request: URLRequest, owner: XianqiStreamResourceLoader) -> URLSessionDataTask? {
+        guard let session = session else { return nil }
+        let task = session.dataTask(with: request)
+        owners[task.taskIdentifier] = owner
+        task.resume()
+        return task
+    }
+
+    func cancelTasks(ids: Set<Int>) {
+        guard !ids.isEmpty, let session = session else { return }
+        for id in ids {
+            owners.removeValue(forKey: id)
+        }
+        session.getAllTasks { activeTasks in
+            for task in activeTasks where ids.contains(task.taskIdentifier) {
+                task.cancel()
+            }
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let owner = owners[dataTask.taskIdentifier] else {
+            completionHandler(.cancel)
+            return
+        }
+        owner.handleResponse(taskIdentifier: dataTask.taskIdentifier, response: response, completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        owners[dataTask.taskIdentifier]?.handleData(taskIdentifier: dataTask.taskIdentifier, data: data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let owner = owners.removeValue(forKey: task.taskIdentifier) else { return }
+        owner.handleComplete(taskIdentifier: task.taskIdentifier, error: error)
+    }
+}
+
+/// App-Store-safe custom resource loader injecting Referer/User-Agent without private AVFoundation keys.
+private final class XianqiStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
+    private let headers: [String: String]
+    private let queue: DispatchQueue
+    private let hub: XianqiStreamSessionHub
+    private var tasks: [Int: AVAssetResourceLoadingRequest] = [:]
+    private var cancelled = false
+
+    init(headers: [String: String], queue: DispatchQueue, hub: XianqiStreamSessionHub) {
+        self.headers = headers
+        self.queue = queue
+        self.hub = hub
+        super.init()
     }
 
     func cancelAll() {
         queue.async { [weak self] in
             guard let self = self else { return }
             self.cancelled = true
+            let taskIds = Set(self.tasks.keys)
             let pending = Array(self.tasks.values)
             self.tasks.removeAll()
             for req in pending where !req.isFinished && !req.isCancelled {
                 req.finishLoading(with: NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled))
             }
-            self.session?.invalidateAndCancel()
-            self.session = nil
+            self.hub.cancelTasks(ids: taskIds)
         }
     }
 
@@ -169,7 +228,6 @@ private final class XianqiStreamResourceLoader: NSObject, AVAssetResourceLoaderD
         shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest
     ) -> Bool {
         guard !cancelled,
-              let session = session,
               let customURL = loadingRequest.request.url,
               var components = URLComponents(url: customURL, resolvingAgainstBaseURL: false) else {
             return false
@@ -194,9 +252,8 @@ private final class XianqiStreamResourceLoader: NSObject, AVAssetResourceLoaderD
                 request.setValue("bytes=\(startOffset)-\(endOffset)", forHTTPHeaderField: "Range")
             }
         }
-        let task = session.dataTask(with: request)
+        guard let task = hub.startTask(for: request, owner: self) else { return false }
         tasks[task.taskIdentifier] = loadingRequest
-        task.resume()
         return true
     }
 
@@ -206,19 +263,16 @@ private final class XianqiStreamResourceLoader: NSObject, AVAssetResourceLoaderD
     ) {
         if let entry = tasks.first(where: { $0.value === loadingRequest }) {
             tasks.removeValue(forKey: entry.key)
-            session?.getAllTasks { activeTasks in
-                activeTasks.first(where: { $0.taskIdentifier == entry.key })?.cancel()
-            }
+            hub.cancelTasks(ids: [entry.key])
         }
     }
 
-    func urlSession(
-        _ session: URLSession,
-        dataTask: URLSessionDataTask,
-        didReceive response: URLResponse,
+    fileprivate func handleResponse(
+        taskIdentifier: Int,
+        response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        guard let loadingRequest = tasks[dataTask.taskIdentifier],
+        guard let loadingRequest = tasks[taskIdentifier],
               let http = response as? HTTPURLResponse else {
             completionHandler(.cancel)
             return
@@ -227,7 +281,7 @@ private final class XianqiStreamResourceLoader: NSObject, AVAssetResourceLoaderD
         let mime = (http.mimeType ?? "").lowercased()
         let okMime = mime.hasPrefix("audio/") || mime == "application/octet-stream" || mime == "video/mp4"
         guard (status == 200 || status == 206) && okMime else {
-            tasks.removeValue(forKey: dataTask.taskIdentifier)
+            tasks.removeValue(forKey: taskIdentifier)
             let err = NSError(domain: "XianqiStream", code: status)
             if !loadingRequest.isFinished && !loadingRequest.isCancelled {
                 loadingRequest.finishLoading(with: err)
@@ -250,8 +304,8 @@ private final class XianqiStreamResourceLoader: NSObject, AVAssetResourceLoaderD
         completionHandler(.allow)
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard let loadingRequest = tasks[dataTask.taskIdentifier],
+    fileprivate func handleData(taskIdentifier: Int, data: Data) {
+        guard let loadingRequest = tasks[taskIdentifier],
               !loadingRequest.isFinished,
               !loadingRequest.isCancelled else {
             return
@@ -259,8 +313,8 @@ private final class XianqiStreamResourceLoader: NSObject, AVAssetResourceLoaderD
         loadingRequest.dataRequest?.respond(with: data)
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let loadingRequest = tasks.removeValue(forKey: task.taskIdentifier),
+    fileprivate func handleComplete(taskIdentifier: Int, error: Error?) {
+        guard let loadingRequest = tasks.removeValue(forKey: taskIdentifier),
               !loadingRequest.isFinished,
               !loadingRequest.isCancelled else {
             return
@@ -289,10 +343,28 @@ final class XianqiHostSingleton: ObservableObject {
     private var periodicTimeObserver: Any?
     private var resourceLoader: XianqiStreamResourceLoader?
     private let loaderQueue = DispatchQueue(label: "com.xianqi.music.loader")
+    private lazy var streamSessionHub = XianqiStreamSessionHub(queue: loaderQueue)
     private let engine = PlayerSingleton.shared
+    private var activeFetchTasks: [String: URLSessionTask] = [:]
+    private var cancelledFetchKeys: Set<String> = []
+    private lazy var fetchSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpMaximumConnectionsPerHost = 6
+        config.httpShouldUsePipelining = false
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 15
+        return URLSession(configuration: config)
+    }()
     private lazy var noRedirectSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
+        config.httpMaximumConnectionsPerHost = 6
+        config.httpShouldUsePipelining = false
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 8
         return URLSession(configuration: config, delegate: XianqiNoRedirectDelegate(), delegateQueue: nil)
     }()
@@ -331,6 +403,11 @@ final class XianqiHostSingleton: ObservableObject {
                 return
             }
             handleFetch(eventName: "fetch", key: key, urlString: spec.url, rawHeaders: spec.headers, mode: spec.mode)
+        case "cancelFetch":
+            if let task = activeFetchTasks.removeValue(forKey: key) {
+                cancelledFetchKeys.insert(key)
+                task.cancel()
+            }
         case "pick":
             picking = true
         case "play":
@@ -374,17 +451,22 @@ final class XianqiHostSingleton: ObservableObject {
         }
         let headers = sanitizeHeaders(rawHeaders, forHost: host, allowCookie: true)
         if mode == "resolve_redirect" {
-            resolveRedirect(url: url, headers: headers, remainingHops: 5) { [weak self] finalUrl in
-                DispatchQueue.main.async { self?.event(eventName, key, finalUrl) }
+            resolveRedirect(url: url, key: key, headers: headers, remainingHops: 5) { [weak self] finalUrl in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.activeFetchTasks.removeValue(forKey: key)
+                    if self.cancelledFetchKeys.remove(key) != nil { return }
+                    self.event(eventName, key, finalUrl)
+                }
             }
             return
         }
-        var request = URLRequest(url: url, timeoutInterval: 12)
+        var request = URLRequest(url: url, timeoutInterval: 10)
         request.httpShouldHandleCookies = false
         for (k, v) in headers {
             request.setValue(v, forHTTPHeaderField: k)
         }
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+        let task = fetchSession.dataTask(with: request) { [weak self] data, response, _ in
             var body = ""
             if let http = response as? HTTPURLResponse,
                http.statusCode == 200,
@@ -393,12 +475,20 @@ final class XianqiHostSingleton: ObservableObject {
                 body = String(data: data, encoding: .utf8) ?? ""
             }
             let result = body
-            DispatchQueue.main.async { self?.event(eventName, key, result) }
-        }.resume()
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.activeFetchTasks.removeValue(forKey: key)
+                if self.cancelledFetchKeys.remove(key) != nil { return }
+                self.event(eventName, key, result)
+            }
+        }
+        activeFetchTasks[key] = task
+        task.resume()
     }
 
     private func resolveRedirect(
         url: URL,
+        key: String,
         headers: [String: String],
         remainingHops: Int,
         completion: @escaping (String) -> Void
@@ -413,7 +503,7 @@ final class XianqiHostSingleton: ObservableObject {
         for (k, v) in headers {
             request.setValue(v, forHTTPHeaderField: k)
         }
-        noRedirectSession.dataTask(with: request) { [weak self] data, response, _ in
+        let task = noRedirectSession.dataTask(with: request) { [weak self] data, response, _ in
             guard let self = self, let http = response as? HTTPURLResponse else {
                 completion("")
                 return
@@ -437,11 +527,19 @@ final class XianqiHostSingleton: ObservableObject {
                     completion("")
                     return
                 }
-                self.resolveRedirect(url: upgraded, headers: headers, remainingHops: remainingHops - 1, completion: completion)
+                DispatchQueue.main.async {
+                    if self.cancelledFetchKeys.contains(key) {
+                        completion("")
+                        return
+                    }
+                    self.resolveRedirect(url: upgraded, key: key, headers: headers, remainingHops: remainingHops - 1, completion: completion)
+                }
                 return
             }
             completion("")
-        }.resume()
+        }
+        activeFetchTasks[key] = task
+        task.resume()
     }
 
     private func play(_ url: URL, key: String, headers: [String: String]) {
@@ -472,7 +570,7 @@ final class XianqiHostSingleton: ObservableObject {
                 event("state", key, "failed")
                 return
             }
-            let loader = XianqiStreamResourceLoader(headers: headers, queue: loaderQueue)
+            let loader = XianqiStreamResourceLoader(headers: headers, queue: loaderQueue, hub: streamSessionHub)
             resourceLoader = loader
             let asset = AVURLAsset(url: customURL)
             asset.resourceLoader.setDelegate(loader, queue: loaderQueue)

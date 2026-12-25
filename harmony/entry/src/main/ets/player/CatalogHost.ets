@@ -1,4 +1,3 @@
-import { http } from '@kit.NetworkKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { media } from '@kit.MediaKit';
@@ -167,18 +166,82 @@ function resolveLocation(baseUrl: string, location: string): string | null {
   return null;
 }
 
+interface ActiveRcpRequest {
+  session: rcp.Session;
+  request: rcp.Request;
+}
+
 class CatalogHost {
   private files: string[] = [];
   private file: fs.File | null = null;
   private ticket: string = '';
   private operations: Promise<void> = Promise.resolve();
   private lastPositionSentAt: number = 0;
+  private fetchSession: rcp.Session | null = null;
+  private redirectSession: rcp.Session | null = null;
+  private activeRequests: Map<string, ActiveRcpRequest> = new Map();
+  private cancelledKeys: Set<string> = new Set();
+
+  private getFetchSession(): rcp.Session {
+    if (this.fetchSession === null) {
+      this.fetchSession = rcp.createSession({
+        connectionConfiguration: {
+          maxConnectionsPerHost: 6,
+          maxTotalConnections: 16,
+        },
+        requestConfiguration: {
+          transfer: {
+            autoRedirect: false,
+            timeout: { connectMs: 6000, transferMs: 10000 },
+          },
+        },
+      });
+    }
+    return this.fetchSession;
+  }
+
+  private getRedirectSession(): rcp.Session {
+    if (this.redirectSession === null) {
+      this.redirectSession = rcp.createSession({
+        connectionConfiguration: {
+          maxConnectionsPerHost: 6,
+          maxTotalConnections: 8,
+        },
+        requestConfiguration: {
+          transfer: {
+            autoRedirect: false,
+            timeout: { connectMs: 6000, transferMs: 8000 },
+          },
+        },
+      });
+    }
+    return this.redirectSession;
+  }
 
   send(command: string, key: string, value: string): void {
     if (command === 'search') {
-      this.fetchBody('search', key, value, {}).catch(() => nativeHost.catalogEvent('search', key, ''));
+      this.fetchBody('search', key, value, {}).catch(() => {
+        if (!this.cancelledKeys.delete(key)) {
+          nativeHost.catalogEvent('search', key, '');
+        }
+      });
     } else if (command === 'fetch') {
-      this.handleFetch(key, value).catch(() => nativeHost.catalogEvent('fetch', key, ''));
+      this.handleFetch(key, value).catch(() => {
+        if (!this.cancelledKeys.delete(key)) {
+          nativeHost.catalogEvent('fetch', key, '');
+        }
+      });
+    } else if (command === 'cancelFetch') {
+      const active = this.activeRequests.get(key);
+      if (active !== undefined) {
+        this.cancelledKeys.add(key);
+        this.activeRequests.delete(key);
+        try {
+          active.session.cancel(active.request);
+        } catch (_) {
+          // Ignore already-finished request cancellation errors.
+        }
+      }
     } else if (command === 'pick') {
       this.pick().catch(() => nativeHost.catalogEvent('pickerError', '', ''));
     } else if (command === 'play' || command === 'playUrl' || command === 'pause' || command === 'resume') {
@@ -203,7 +266,10 @@ class CatalogHost {
     }
     const headers = sanitizeHeaders(spec.headers, host, true);
     if (mode === 'resolve_redirect') {
-      const resolved = await this.resolveRedirect(url, headers);
+      const resolved = await this.resolveRedirect(key, url, headers);
+      if (this.cancelledKeys.delete(key)) {
+        return;
+      }
       nativeHost.catalogEvent('fetch', key, resolved);
     } else {
       await this.fetchBody('fetch', key, url, headers);
@@ -223,77 +289,87 @@ class CatalogHost {
     if (host === null || !ALLOWED_FETCH_HOSTS.includes(host)) {
       throw new Error('Unknown catalog');
     }
-    const request = http.createHttp();
+    if (this.cancelledKeys.delete(key)) {
+      return;
+    }
+    const session = this.getFetchSession();
+    const reqHeaders: rcp.RequestHeaders = {};
+    for (const k of Object.keys(headers)) {
+      reqHeaders[k] = headers[k];
+    }
+    const request = new rcp.Request(url, 'GET', reqHeaders);
+    this.activeRequests.set(key, { session, request });
     try {
-      const options: http.HttpRequestOptions = {
-        method: http.RequestMethod.GET,
-        expectDataType: http.HttpDataType.STRING,
-        connectTimeout: 6000,
-        readTimeout: 10000,
-        maxLimit: 2000000,
-      };
-      if (Object.keys(headers).length > 0) {
-        options.header = headers;
+      const response = await session.fetch(request);
+      if (this.cancelledKeys.delete(key)) {
+        return;
       }
-      const response = await request.request(url, options);
-      const body = response.responseCode === 200 && typeof response.result === 'string' ? response.result : '';
+      let body = '';
+      if (response.statusCode === 200 &&
+        (response.body === undefined || response.body.byteLength <= 2000000)) {
+        body = response.toString() ?? '';
+      }
       nativeHost.catalogEvent(eventName, key, body);
     } finally {
-      request.destroy();
+      const current = this.activeRequests.get(key);
+      if (current !== undefined && current.request === request) {
+        this.activeRequests.delete(key);
+      }
     }
   }
 
-  private async resolveRedirect(initialUrl: string, headers: Record<string, string>): Promise<string> {
-    const session = rcp.createSession({
-      requestConfiguration: {
-        transfer: {
-          autoRedirect: false,
-          timeout: { connectMs: 6000, transferMs: 8000 },
-        },
-      },
-    });
-    try {
-      let current = initialUrl;
-      for (let hop = 0; hop < 5; hop++) {
-        if (!isSafePublicHttpsUrl(current)) {
-          return '';
-        }
-        const reqHeaders: rcp.RequestHeaders = { 'Range': 'bytes=0-255' };
-        for (const k of Object.keys(headers)) {
-          reqHeaders[k] = headers[k];
-        }
-        const request = new rcp.Request(current, 'GET', reqHeaders);
-        const response = await session.fetch(request);
-        const code = response.statusCode;
-        if (code === 200 || code === 206) {
-          const contentType = headerFirst(response.headers, 'content-type').toLowerCase().split(';')[0];
-          const okType = contentType.startsWith('audio/') || contentType === 'application/octet-stream';
-          const hasBytes = response.body !== undefined && response.body.byteLength > 0;
-          return okType && hasBytes ? current : '';
-        }
-        if (code === 301 || code === 302 || code === 303 || code === 307 || code === 308) {
-          const location = headerFirst(response.headers, 'location');
-          const nextRaw = resolveLocation(current, location);
-          if (nextRaw === null) {
-            return '';
-          }
-          const nextHost = extractHost(nextRaw);
-          if (nextHost === null || (!nextHost.endsWith('.music.126.net') && !nextHost.endsWith('.music.163.com'))) {
-            return '';
-          }
-          const upgraded = nextRaw.startsWith('http://') ? `https://${nextRaw.substring(7)}` : nextRaw;
-          if (!isSafePublicHttpsUrl(upgraded)) {
-            return '';
-          }
-          current = upgraded;
-          continue;
-        }
+  private async resolveRedirect(key: string, initialUrl: string, headers: Record<string, string>): Promise<string> {
+    const session = this.getRedirectSession();
+    let current = initialUrl;
+    for (let hop = 0; hop < 5; hop++) {
+      if (this.cancelledKeys.has(key) || !isSafePublicHttpsUrl(current)) {
         return '';
       }
+      const reqHeaders: rcp.RequestHeaders = { 'Range': 'bytes=0-255' };
+      for (const k of Object.keys(headers)) {
+        reqHeaders[k] = headers[k];
+      }
+      const request = new rcp.Request(current, 'GET', reqHeaders);
+      this.activeRequests.set(key, { session, request });
+      let response: rcp.Response;
+      try {
+        response = await session.fetch(request);
+      } finally {
+        const active = this.activeRequests.get(key);
+        if (active !== undefined && active.request === request) {
+          this.activeRequests.delete(key);
+        }
+      }
+      if (this.cancelledKeys.has(key)) {
+        return '';
+      }
+      const code = response.statusCode;
+      if (code === 200 || code === 206) {
+        const contentType = headerFirst(response.headers, 'content-type').toLowerCase().split(';')[0];
+        const okType = contentType.startsWith('audio/') || contentType === 'application/octet-stream';
+        const hasBytes = response.body !== undefined && response.body.byteLength > 0;
+        return okType && hasBytes ? current : '';
+      }
+      if (code === 301 || code === 302 || code === 303 || code === 307 || code === 308) {
+        const location = headerFirst(response.headers, 'location');
+        const nextRaw = resolveLocation(current, location);
+        if (nextRaw === null) {
+          return '';
+        }
+        const nextHost = extractHost(nextRaw);
+        if (nextHost === null || (!nextHost.endsWith('.music.126.net') && !nextHost.endsWith('.music.163.com'))) {
+          return '';
+        }
+        const upgraded = nextRaw.startsWith('http://') ? `https://${nextRaw.substring(7)}` : nextRaw;
+        if (!isSafePublicHttpsUrl(upgraded)) {
+          return '';
+        }
+        current = upgraded;
+        continue;
+      }
       return '';
-    } finally {
-      session.close();
     }
+    return '';
   }
 
   private async pick(): Promise<void> {

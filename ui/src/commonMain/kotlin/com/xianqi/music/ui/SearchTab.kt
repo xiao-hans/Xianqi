@@ -1,9 +1,11 @@
 package com.xianqi.music.ui
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -56,8 +58,35 @@ internal fun SearchTab(
     val focus = LocalFocusManager.current
     val isPlayingNow = state.playRequested && state.stage == Stage.Playing
     val localResultIds = remember(state.results) { state.results.map { it.id } }
+    val listState = rememberLazyListState()
+    val isDragged by listState.interactionSource.collectIsDraggedAsState()
+    val searchedQuery = state.online.searchedQuery
+    var userScrolledAway by remember(searchedQuery) { mutableStateOf(false) }
+    var previousTopKey by remember(searchedQuery) { mutableStateOf<String?>(null) }
+    val topSongKey = state.online.searchSongs.firstOrNull()?.key
+
+    LaunchedEffect(isDragged, listState.firstVisibleItemIndex) {
+        if (isDragged) {
+            userScrolledAway = listState.firstVisibleItemIndex > 1
+        }
+    }
+    LaunchedEffect(searchedQuery) {
+        if (searchedQuery.isNotEmpty()) {
+            listState.requestScrollToItem(0)
+        }
+    }
+    LaunchedEffect(searchedQuery, topSongKey) {
+        val prev = previousTopKey
+        if (topSongKey != null && prev != null && topSongKey != prev &&
+            SearchResultViewportRules.shouldFollowTopChange(topChanged = true, userScrolledAway = userScrolledAway)
+        ) {
+            listState.requestScrollToItem(0)
+        }
+        previousTopKey = topSongKey
+    }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
     ) {
@@ -323,7 +352,7 @@ internal fun SearchTab(
                         SymmetricChartGrid(onOpenChart = onOpenChart)
                     }
                 }
-            } else if (online.searchBusy) {
+            } else if (online.searchBusy && online.searchSongs.isEmpty()) {
                 items(6, key = { "search-skel-$it" }, contentType = { "skeleton" }) { TrackRowSkeleton() }
             } else if (searchPending) {
                 item("search-pending", contentType = "empty") {
@@ -354,9 +383,10 @@ internal fun SearchTab(
                                 fontWeight = FontWeight.Bold,
                                 color = Palette.TextPrimary,
                             )
-                            if (online.searchMessage.isNotBlank()) {
+                            val headerSubtitle = if (online.searchBusy) "正在补充更多曲目…" else online.searchMessage
+                            if (headerSubtitle.isNotBlank()) {
                                 Text(
-                                    online.searchMessage,
+                                    headerSubtitle,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Palette.TextSecondary,
                                 )
