@@ -75,6 +75,19 @@ class CoverUrlRulesTest {
         assertTrue(CoverUrlRules.isAllowedNativeCoverHost("i2.hdslb.com"))
         assertTrue(CoverUrlRules.isAllowedNativeCoverHost("c.saavncdn.com"))
         assertTrue(CoverUrlRules.isAllowedNativeCoverHost("creatornode.audius.co"))
+        assertTrue(CoverUrlRules.isAllowedNativeCoverHost("cn0.mainnet.audiusindex.org"))
+        assertTrue(CoverUrlRules.isAllowedNativeCoverHost("val008.open-audio-validator.com"))
+        assertTrue(CoverUrlRules.isAllowedNativeCoverHost("audius-content-2.figment.io"))
+        assertTrue(CoverUrlRules.isAllowedNativeCoverHost("v.monophonic.digital"))
+        assertTrue(CoverUrlRules.isAllowedNativeCoverHost("audius-nodes.com"))
         assertFalse(CoverUrlRules.isAllowedNativeCoverHost("evil.example.com"))
+
+        val cid = "baeaaaiqseblz6zzy5zyvctdpgno7sw43ucqglrpo2mymwkdvrmjhldbnja5ge"
+        assertTrue(CoverUrlRules.isAllowedNativeCoverUrl("https://node99.new-validator.example/content/$cid/150x150.jpg"))
+        assertTrue(CoverUrlRules.isAllowedNativeCoverUrl("https://node99.new-validator.example/content/$cid/480x480.jpg"))
+        assertFalse(CoverUrlRules.isAllowedNativeCoverUrl("https://evil.example.com/a.jpg"))
+        assertFalse(CoverUrlRules.isAllowedNativeCoverUrl("https://node99.new-validator.example/content/$cid/150x150.jpg?x=1"))
+        assertFalse(CoverUrlRules.isAllowedNativeCoverUrl("https://node99.new-validator.example/content/../150x150.jpg"))
+        assertFalse(CoverUrlRules.isAllowedNativeCoverUrl("https://127.0.0.1/content/$cid/150x150.jpg"))
     }
 }

@@ -66,6 +66,11 @@ private let allowedReferers: Set<String> = [
     "https://ccmixter.org/",
 ]
 
+private let audiusContentPathRegex = try? NSRegularExpression(
+    pattern: "^/content/[A-Za-z0-9_-]{16,128}/(150x150|480x480|1000x1000)\\.(jpg|jpeg|png|webp)$",
+    options: [.caseInsensitive]
+)
+
 private func isAllowedCoverHost(_ host: String) -> Bool {
     let h = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     guard !h.isEmpty else { return false }
@@ -76,7 +81,31 @@ private func isAllowedCoverHost(_ host: String) -> Bool {
         h.hasSuffix(".audius.co") ||
         h.hasSuffix(".audius.rocks") ||
         h.hasSuffix(".creatornode.audius.co") ||
-        h.hasSuffix(".audius-content.xyz")
+        h.hasSuffix(".audius-content.xyz") ||
+        h.hasSuffix(".audiusindex.org") ||
+        h.hasSuffix(".open-audio-validator.com") ||
+        h.hasSuffix(".figment.io") ||
+        h.hasSuffix(".monophonic.digital") ||
+        h.hasSuffix(".theblueprint.xyz") ||
+        h.hasSuffix(".staked.cloud") ||
+        h.hasSuffix(".altego.net") ||
+        h.hasSuffix(".soundmaxx.xyz") ||
+        h == "audius-nodes.com" ||
+        h.hasSuffix(".audius-nodes.com") ||
+        h.hasSuffix(".stuffisup.com")
+}
+
+private func isAudiusArtworkContentUrl(_ url: URL) -> Bool {
+    guard url.query == nil, url.fragment == nil, let regex = audiusContentPathRegex else {
+        return false
+    }
+    let path = url.path
+    let range = NSRange(location: 0, length: path.utf16.count)
+    return regex.firstMatch(in: path, options: [], range: range) != nil
+}
+
+private func isAllowedCoverUrl(_ url: URL, host: String) -> Bool {
+    isAllowedCoverHost(host) || isAudiusArtworkContentUrl(url)
 }
 
 private final class XianqiNetDiskCache {
@@ -569,7 +598,7 @@ final class XianqiHostSingleton: ObservableObject {
         }
         let isCoverFetch = mode == "base64"
         if isCoverFetch {
-            guard isAllowedCoverHost(host) else {
+            guard isAllowedCoverUrl(url, host: host) else {
                 event(eventName, key, "")
                 return
             }
@@ -603,7 +632,7 @@ final class XianqiHostSingleton: ObservableObject {
             }
             return
         }
-        var request = URLRequest(url: url, timeoutInterval: isCoverFetch ? 8 : 10)
+        var request = URLRequest(url: url, timeoutInterval: isCoverFetch ? 6 : 10)
         request.httpShouldHandleCookies = false
         for (k, v) in headers {
             request.setValue(v, forHTTPHeaderField: k)

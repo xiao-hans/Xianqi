@@ -2,7 +2,9 @@ package com.xianqi.music.ui
 
 import com.xianqi.music.net.ConcurrencyGate
 import com.xianqi.music.search.SearchService
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -422,5 +424,49 @@ class NativeCatalogTest {
         assertTrue(prefetchedBiliStream, "Expected Bilibili stream prefetch")
         // Verify songB lyric fetch was issued as well
         assertTrue(commands.any { it.first == "fetch" && "api/song/lyric" in it.third && "id=202" in it.third })
+    }
+
+    @Test fun audiusDecentralizedCoverHostsAreAllowedWhileArbitraryHostsAreBlocked() {
+        val commands = mutableListOf<Triple<String, String, String>>()
+        val host = NativeCatalog(
+            send = { command, key, value -> commands.add(Triple(command, key, value)) },
+            mainDispatcher = Dispatchers.Unconfined,
+            workDispatcher = Dispatchers.Unconfined,
+            gate = ConcurrencyGate(limit = 12, reservedForForeground = 4),
+        )
+        val cid = "baeaaaiqseblz6zzy5zyvctdpgno7sw43ucqglrpo2mymwkdvrmjhldbnja5ge"
+        val indexedSong = OnlineSong(
+            "a1", "Indexed", "Artist", MusicSource.Audius,
+            artwork = "https://cn0.mainnet.audiusindex.org/content/$cid/480x480.jpg",
+        )
+        val dynamicNodeSong = OnlineSong(
+            "a2", "Dynamic", "Artist", MusicSource.Audius,
+            artwork = "https://node99.new-validator.example/content/$cid/480x480.jpg",
+        )
+        val evilSong = OnlineSong(
+            "a3", "Evil", "Artist", MusicSource.Audius,
+            artwork = "https://evil.example.com/art.jpg",
+        )
+
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        scope.launch { host.thumbnail(indexedSong) }
+        val fetch1 = commands.lastOrNull { it.first == "fetch" }
+            ?: error("Expected fetch for audiusindex.org artwork")
+        assertTrue("mode\":\"base64\"" in fetch1.third)
+        assertTrue("cn0.mainnet.audiusindex.org/content/$cid/150x150.jpg" in fetch1.third)
+        host.receive("fetch", fetch1.second, "")
+
+        scope.launch { host.thumbnail(dynamicNodeSong) }
+        val fetch2 = commands.lastOrNull { it.first == "fetch" && it.second != fetch1.second }
+            ?: error("Expected fetch for decentralized Audius content path")
+        assertTrue("mode\":\"base64\"" in fetch2.third)
+        assertTrue("node99.new-validator.example/content/$cid/150x150.jpg" in fetch2.third)
+        host.receive("fetch", fetch2.second, "")
+
+        val countBeforeEvil = commands.count { it.first == "fetch" }
+        var evilResult: androidx.compose.ui.graphics.ImageBitmap? = null
+        scope.launch { evilResult = host.thumbnail(evilSong) }
+        assertNull(evilResult)
+        assertEquals(countBeforeEvil, commands.count { it.first == "fetch" })
     }
 }

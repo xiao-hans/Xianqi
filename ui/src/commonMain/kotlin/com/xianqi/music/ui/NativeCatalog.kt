@@ -17,6 +17,8 @@ import com.xianqi.music.search.SearchSession
 import com.xianqi.music.search.hasLatinLetters
 import com.xianqi.music.search.mergeSearchResults
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -42,6 +44,8 @@ internal class NativeCatalog(
     private var coverJob: Job? = null
     private var prefetchJob: Job? = null
     private var prefetchActive = false
+    private val fastThumbSlots = Semaphore(6)
+    private val slowThumbSlots = Semaphore(2)
     private val searchSession = SearchSession()
     private val sourceHealth = SourceHealthRegistry()
     private val searchCache = TtlMemoryCache<String, List<OnlineSong>>(
@@ -166,6 +170,9 @@ internal class NativeCatalog(
         }
     }
 
+    private fun isSlowCoverSource(source: MusicSource): Boolean =
+        source == MusicSource.Audius || source == MusicSource.JioSaavn || source == MusicSource.CcMixter
+
     @OptIn(ExperimentalEncodingApi::class)
     private suspend fun fetchDecodedCover(
         song: OnlineSong,
@@ -174,12 +181,20 @@ internal class NativeCatalog(
         group: String,
     ): ImageBitmap? {
         val req = CoverUrlRules.resolveCoverRequest(song.source, song.artwork, thumbnail) ?: return null
+        if (!CoverUrlRules.isAllowedNativeCoverUrl(req.url)) return null
         val headers = buildMap {
             put("User-Agent", ONLINE_USER_AGENT)
             if (req.referer.isNotEmpty()) put("Referer", req.referer)
         }
         val b64 = try {
-            fetchHost(HttpFetchSpec(req.url, headers, mode = "base64"), background = background, group = group)
+            if (thumbnail) {
+                val lane = if (isSlowCoverSource(song.source)) slowThumbSlots else fastThumbSlots
+                lane.withPermit {
+                    fetchHost(HttpFetchSpec(req.url, headers, mode = "base64"), background = background, group = group)
+                }
+            } else {
+                fetchHost(HttpFetchSpec(req.url, headers, mode = "base64"), background = background, group = group)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

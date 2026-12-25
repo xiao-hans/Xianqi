@@ -26,6 +26,8 @@ const LYRICS_CACHE_BUDGET_BYTES = 12 * 1024 * 1024;
 const NET_CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
+const AUDIUS_CONTENT_PATH_REGEX = /^\/content\/[A-Za-z0-9_-]{16,128}\/(150x150|480x480|1000x1000)\.(jpg|jpeg|png|webp)$/i;
+
 function isAllowedCoverHost(host: string): boolean {
   const h = host.trim().toLowerCase();
   if (h.length === 0) {
@@ -38,7 +40,29 @@ function isAllowedCoverHost(host: string): boolean {
     h.endsWith('.audius.co') ||
     h.endsWith('.audius.rocks') ||
     h.endsWith('.creatornode.audius.co') ||
-    h.endsWith('.audius-content.xyz');
+    h.endsWith('.audius-content.xyz') ||
+    h.endsWith('.audiusindex.org') ||
+    h.endsWith('.open-audio-validator.com') ||
+    h.endsWith('.figment.io') ||
+    h.endsWith('.monophonic.digital') ||
+    h.endsWith('.theblueprint.xyz') ||
+    h.endsWith('.staked.cloud') ||
+    h.endsWith('.altego.net') ||
+    h.endsWith('.soundmaxx.xyz') ||
+    h === 'audius-nodes.com' ||
+    h.endsWith('.audius-nodes.com') ||
+    h.endsWith('.stuffisup.com');
+}
+
+function isAudiusArtworkContentUrl(url: string): boolean {
+  if (url.indexOf('?') >= 0 || url.indexOf('#') >= 0) {
+    return false;
+  }
+  return AUDIUS_CONTENT_PATH_REGEX.test(extractPath(url));
+}
+
+function isAllowedCoverUrl(url: string, host: string): boolean {
+  return isAllowedCoverHost(host) || isAudiusArtworkContentUrl(url);
 }
 
 function isNeteaseLyricUrl(url: string, host: string): boolean {
@@ -459,7 +483,7 @@ class CatalogHost {
     }
     const host = extractHost(url);
     const isCoverFetch = mode === 'base64';
-    if (host === null || (isCoverFetch ? !isAllowedCoverHost(host) : !ALLOWED_FETCH_HOSTS.includes(host))) {
+    if (host === null || (isCoverFetch ? !isAllowedCoverUrl(url, host) : !ALLOWED_FETCH_HOSTS.includes(host))) {
       throw new Error('Unknown catalog');
     }
     const headers = sanitizeHeaders(spec.headers, host, !isCoverFetch);

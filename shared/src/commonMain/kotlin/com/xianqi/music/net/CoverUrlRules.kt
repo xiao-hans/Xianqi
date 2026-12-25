@@ -16,6 +16,8 @@ object CoverUrlRules {
     private val kwcdnRegex = Regex("^https?://img\\d*\\.kwcdn\\.kuwo\\.cn/", RegexOption.IGNORE_CASE)
     private val private172Regex = Regex("^172\\.(1[6-9]|2\\d|3[0-1])\\..*")
     private val neteaseParamRegex = Regex("[?&]param=[^&]*")
+    private val audiusContentPathRegex =
+        Regex("^/content/[A-Za-z0-9_-]{16,128}/(150x150|480x480|1000x1000)\\.(jpg|jpeg|png|webp)$", RegexOption.IGNORE_CASE)
 
     fun extractHost(url: String): String? {
         if (!url.startsWith("https://")) return null
@@ -146,6 +148,34 @@ object CoverUrlRules {
             h.endsWith(".audius.co") ||
             h.endsWith(".audius.rocks") ||
             h.endsWith(".creatornode.audius.co") ||
-            h.endsWith(".audius-content.xyz")
+            h.endsWith(".audius-content.xyz") ||
+            h.endsWith(".audiusindex.org") ||
+            h.endsWith(".open-audio-validator.com") ||
+            h.endsWith(".figment.io") ||
+            h.endsWith(".monophonic.digital") ||
+            h.endsWith(".theblueprint.xyz") ||
+            h.endsWith(".staked.cloud") ||
+            h.endsWith(".altego.net") ||
+            h.endsWith(".soundmaxx.xyz") ||
+            h == "audius-nodes.com" ||
+            h.endsWith(".audius-nodes.com") ||
+            h.endsWith(".stuffisup.com")
+    }
+
+    /** Matches decentralized Audius artwork content paths without query strings or fragments. */
+    fun isAudiusArtworkContentUrl(url: String): Boolean {
+        if (!isSafePublicHttpsUrl(url)) return false
+        if ('?' in url || '#' in url) return false
+        val withoutScheme = url.removePrefix("https://")
+        val slashIdx = withoutScheme.indexOf('/')
+        if (slashIdx < 0) return false
+        return audiusContentPathRegex.matches(withoutScheme.substring(slashIdx))
+    }
+
+    /** Full cover URL guard for native bridges: known CDN host OR strict Audius artwork content path. */
+    fun isAllowedNativeCoverUrl(url: String): Boolean {
+        if (!isSafePublicHttpsUrl(url)) return false
+        val host = extractHost(url) ?: return false
+        return isAllowedNativeCoverHost(host) || isAudiusArtworkContentUrl(url)
     }
 }
